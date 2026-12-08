@@ -1,0 +1,29 @@
+Midnight uses these free parts made by other people.
+
+BASS - plays the sound
+  https://www.un4seen.com
+  Free if you don't sell your software.
+
+BASS WASAPI - bit-perfect output, https://www.un4seen.com, free if you don't sell your software.
+
+FFmpeg - reads covers and song tempo
+  https://ffmpeg.org
+  The exact build: https://github.com/BtbN/FFmpeg-Builds
+
+Python - runs the part that reads your music
+  https://www.python.org
+
+Phosphor Icons - the small icons
+  https://phosphoricons.com
+
+Figtree - the font
+  https://github.com/erikdkennedy/figtree
+  SIL Open Font License 1.1, copy in the fonts folder (OFL.txt).
+
+AudioLink - the idea behind the visualizer bars (instant jump, smooth fall, auto volume)
+  https://github.com/llealloo/audiolink
+  MIT license. Midnight uses the ideas, not the code.
+
+Tunnel (Music Visualizer) - a VRChat world by Klinck, the look the Visualizer page is inspired by
+  https://vrclist.com/world/2659
+  Inspiration only: no code or art from it is used.

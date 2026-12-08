@@ -1,0 +1,15 @@
+build/
+vendor/
+__pycache__/
+*.pyc
+*.dll
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.db
+*.log
+.claude/
+tts-local/

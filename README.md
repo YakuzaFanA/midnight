@@ -1,0 +1,47 @@
+# Midnight
+
+A music player for the songs already on your PC. It learns what you play and makes mixes from it, all on your computer.
+
+![Midnight home screen](docs/img/home.png)
+
+## What it does
+
+- Plays your own files (FLAC, MP3 and more) through BASS. Exclusive mode (bit-perfect WASAPI) is in Settings and off by default.
+- Daily Mixes, mood mixes, On Repeat, Discover and Smart Shuffle, made from what you play, skip and like.
+- Full-screen synced lyrics, from tags, `.lrc` files or LRCLIB.
+- A visualizer page that moves with the music.
+- A small always-on-top mini-player.
+- A DJ that introduces songs from facts in your own history (off at first; speaking needs a local voice setup).
+- Phone sync with the Android app over your home network.
+
+![Full-screen lyrics](docs/img/lyrics.png)
+
+## Download
+
+Get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
+
+## Privacy
+
+Everything runs on your PC. Online lookups are off on a fresh copy. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests.
+
+## How it works
+
+See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scoring rules and [docs/Midnight-code-guide.md](docs/Midnight-code-guide.md) for the code.
+
+## Folders
+
+| Folder | What is in it |
+|---|---|
+| `app/` | The Windows app: window, audio, player |
+| `plugin/` | The screen and the code around it |
+| `engine/` | Python: taste, mixes, lyrics, covers, sync, DJ |
+| `android/` | The phone app |
+| `installer/` | Builds the Setup exe and the zip |
+
+## Building from source
+
+You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. Tests: `plugin\build.bat` (UI), `app\test_player.bat`, and `python -m unittest` in `engine/`.
+
+## Credits
+
+BASS and BASS WASAPI (un4seen, free for non-commercial use), FFmpeg, Python, Phosphor Icons, and the Figtree font (SIL Open Font License). Full list in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).

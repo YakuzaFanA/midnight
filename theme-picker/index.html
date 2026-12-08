@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Midnight Theme Picker</title>
+<style>
+  :root {
+    --bg: #080d1f; --surface: #0f1730; --surface2: #18224a; --text: #e8e4da; --subtext: #9aa3b5;
+    --accent: #e8765c; --accentText: #1a0e0b; --radius: 10px; --font: 'Segoe UI', system-ui, sans-serif;
+    --sidebar: 240px; --gap: 8px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0b0b0b; color: #e6e6e6; display: grid; grid-template-columns: 300px 1fr; height: 100vh; overflow: hidden; }
+  aside.panel { padding: 16px; overflow-y: auto; border-right: 1px solid #222; background: #101010; }
+  aside.panel h1 { font-size: 15px; margin: 0 0 12px; }
+  aside.panel h2 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #888; margin: 18px 0 8px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
+  .row input[type=color] { width: 44px; height: 26px; border: 1px solid #333; background: none; padding: 0; border-radius: 4px; cursor: pointer; }
+  .row input[type=range] { width: 130px; }
+  .row select, .row button { background: #1c1c1c; color: #e6e6e6; border: 1px solid #333; border-radius: 6px; padding: 5px 8px; font: inherit; cursor: pointer; }
+  .row select { width: 150px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .buttons button { background: #1c1c1c; color: #e6e6e6; border: 1px solid #333; border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  .buttons button:hover, .row button:hover { border-color: #666; }
+  main { padding: 16px; min-width: 0; display: flex; }
+  .app { flex: 1; min-width: 0; display: grid; grid-template-columns: var(--sidebar) 1fr; grid-template-rows: 1fr 72px; gap: var(--gap); padding: var(--gap); background: #000; border-radius: 10px; font-family: var(--font); color: var(--text); }
+  .card { background: var(--surface); border-radius: var(--radius); }
+  .side { grid-row: 1; padding: 16px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+  .side .nav { font-weight: 700; padding: 8px 8px; border-radius: 6px; color: var(--subtext); }
+  .side .nav.on { color: var(--text); }
+  .side .label { margin: 14px 8px 4px; font-size: 12px; color: var(--subtext); text-transform: uppercase; letter-spacing: .06em; }
+  .side .pl { padding: 7px 8px; border-radius: 6px; color: var(--subtext); font-size: 14px; }
+  .side .pl:hover { background: var(--surface2); color: var(--text); }
+  .content { grid-row: 1; padding: 20px 24px; overflow: hidden; background: linear-gradient(180deg, var(--surface2) 0%, var(--surface) 260px); }
+  .content h3 { font-size: 28px; margin: 0 0 4px; }
+  .content .sub { color: var(--subtext); font-size: 13px; margin-bottom: 16px; }
+  .chips { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+  .chip { padding: 6px 14px; border-radius: 999px; background: var(--surface2); font-size: 13px; color: var(--text); }
+  .chip.on { background: var(--accent); color: var(--accentText); }
+  .side { padding: 8px; gap: 2px; }
+  .side .nav { display: flex; align-items: center; gap: 18px; padding: 12px 14px; font-size: 15px; cursor: pointer; }
+  .side .nav svg { width: 24px; height: 24px; fill: currentColor; }
+  .side .nav:hover { color: var(--text); }
+  .top { display: flex; align-items: center; gap: 12px; margin: -4px 0 18px; }
+  .arrows { display: flex; gap: 8px; }
+  .arrows span { width: 32px; height: 32px; border-radius: 50%; background: rgba(0, 0, 0, .45); display: grid; place-items: center; font-size: 22px; line-height: 1; padding-bottom: 3px; color: var(--text); }
+  .searchbar { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; width: min(420px, 100%); border-radius: 999px; background: var(--surface2); border: 2px solid transparent; color: var(--subtext); cursor: text; }
+  .searchbar svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
+  .searchbar input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 14px; }
+  .searchbar:hover { border-color: var(--subtext); }
+  .searchbar:focus-within { border-color: var(--text); color: var(--text); }
+  .browse { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .bcat { position: relative; height: 96px; border-radius: calc(var(--radius) / 2 + 2px); padding: 12px; font-weight: 700; font-size: 17px; overflow: hidden; color: #fff; cursor: pointer; }
+  .bcat::after { content: ''; position: absolute; right: -12px; bottom: -4px; width: 60px; height: 60px; border-radius: 6px; background: rgba(0, 0, 0, .28); transform: rotate(25deg); }
+  .content h3 { font-size: 24px; letter-spacing: -.01em; }
+  .tile { font-weight: 700; }
+  .content h4 { font-size: 20px; margin: 22px 0 10px; }
+  .quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tile { position: relative; display: flex; align-items: center; gap: 12px; padding-right: 12px; height: 52px; border-radius: calc(var(--radius) / 2 + 1px); background: var(--surface2); font-weight: 700; font-size: 14px; overflow: hidden; }
+  .tile .cover { width: 52px; height: 52px; flex: none; }
+  .tile .go { position: absolute; right: 10px; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); opacity: 0; transition: opacity .15s; }
+  .tile .go::after, .pcard .go::after { content: ''; position: absolute; inset: 0; margin: auto; width: 0; height: 0; border-left: 9px solid var(--accentText); border-top: 6px solid transparent; border-bottom: 6px solid transparent; transform: translateX(2px); }
+  .tile:hover { background: color-mix(in srgb, var(--surface2) 70%, var(--text) 30%); }
+  .tile:hover .go { opacity: 1; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .pcard { padding: 12px; border-radius: var(--radius); background: var(--surface); display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+  .pcard:hover { background: var(--surface2); }
+  .pcard .cover { width: 100%; aspect-ratio: 1; border-radius: calc(var(--radius) / 2 + 2px); margin-bottom: 8px; }
+  .pcard .sub { font-size: 12px; margin: 0; color: var(--subtext); }
+  .cover { display: block; background: var(--surface2); }
+  .c1 { background: linear-gradient(135deg, #3b6f8f, #14303f); }
+  .c2 { background: linear-gradient(135deg, var(--accent), #0e3b1f); }
+  .c3 { background: linear-gradient(135deg, #7a5fbf, #2a1f4d); }
+  .c4 { background: linear-gradient(135deg, #3a3f6b, #0f1124); }
+  .c5 { background: linear-gradient(135deg, #7d5de0, #b8d8ee); }
+  .c6 { background: linear-gradient(135deg, #d4632f, #4a1d0a); }
+  .tracks .t { display: grid; grid-template-columns: 28px 1fr 60px; align-items: center; gap: 10px; padding: 8px 8px; border-radius: 6px; font-size: 14px; }
+  .tracks .t:hover { background: var(--surface2); }
+  .tracks .t.cur .name { color: var(--accent); }
+  .tracks .t .n, .tracks .t .d, .tracks .t .artist { color: var(--subtext); }
+  .tracks .t .artist { display: block; font-size: 12px; }
+  .bar { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1.4fr 1fr; align-items: center; padding: 0 16px; gap: 16px; }
+  .now { display: flex; align-items: center; gap: 12px; font-size: 13px; min-width: 0; }
+  .art { width: 48px; height: 48px; border-radius: calc(var(--radius) / 2); background: linear-gradient(135deg, var(--accent), var(--surface2)); flex: none; }
+  .now .artist { color: var(--subtext); font-size: 12px; }
+  .ctl { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .play { width: 34px; height: 34px; border-radius: 50%; background: var(--text); display: grid; place-items: center; }
+  .play::after { content: ''; border-left: 11px solid var(--bg); border-top: 7px solid transparent; border-bottom: 7px solid transparent; margin-left: 3px; }
+  .prog { width: 100%; height: 4px; border-radius: 2px; background: var(--surface2); position: relative; }
+  .prog::after { content: ''; position: absolute; inset: 0 62% 0 0; background: var(--accent); border-radius: 2px; }
+  .vol { justify-self: end; width: 110px; height: 4px; border-radius: 2px; background: var(--surface2); position: relative; }
+  .vol::after { content: ''; position: absolute; inset: 0 30% 0 0; background: var(--subtext); border-radius: 2px; }
+  @media (max-width: 900px) { body { grid-template-columns: 1fr; overflow: auto; height: auto; } .app { min-height: 520px; } }
+</style>
+</head>
+<body>
+<aside class="panel">
+  <h1>Theme Picker</h1>
+  <div class="row"><span>Preset</span><select id="preset"></select></div>
+  <h2>Colors</h2>
+  <div id="colors"></div>
+  <h2>Shape and type</h2>
+  <div class="row"><span>Corner radius</span><input type="range" id="radius" min="0" max="20"></div>
+  <div class="row"><span>Sidebar width</span><input type="range" id="sidebar" min="180" max="320"></div>
+  <div class="row"><span>Spacing</span><input type="range" id="gap" min="0" max="16"></div>
+  <div class="row"><span>Font</span><select id="font"></select></div>
+  <div class="buttons">
+    <button id="save">Save theme.json</button>
+    <button id="load">Load</button>
+    <button id="reset">Reset</button>
+  </div>
+  <input type="file" id="file" accept="application/json" hidden>
+</aside>
+<main>
+  <div class="app" id="app">
+    <nav class="card side">
+      <div class="nav on" data-view="home"><svg viewBox="0 0 24 24"><path d="M12 3 3 10.2V21h6.5v-6h5v6H21V10.2z"/></svg>Home</div>
+      <div class="nav" data-view="search"><svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.3 4.3-1.4 1.4-4.3-4.3A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>Search</div>
+    </nav>
+    <section class="card content">
+      <div class="top">
+        <div class="arrows"><span>&#8249;</span><span>&#8250;</span></div>
+        <label class="searchbar" id="topsearch"><svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.3 4.3-1.4 1.4-4.3-4.3A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg><input id="q" placeholder="What do you want to play?" autocomplete="off"></label>
+      </div>
+      <div id="view-search" hidden>
+        <h4>Browse all</h4>
+        <div class="browse" id="browse"></div>
+      </div>
+      <div id="view-home">
+      <div class="chips"><span class="chip on">All</span><span class="chip">Calm</span><span class="chip">Energetic</span><span class="chip">DJ</span></div>
+      <h3>Good evening</h3>
+      <div class="quick">
+        <div class="tile"><span class="cover c1"></span><span>Calm</span><span class="go"></span></div>
+        <div class="tile"><span class="cover c2"></span><span>Energetic</span><span class="go"></span></div>
+        <div class="tile"><span class="cover c3"></span><span>Focus</span><span class="go"></span></div>
+        <div class="tile"><span class="cover c4"></span><span>Late night</span><span class="go"></span></div>
+        <div class="tile"><span class="cover c5"></span><span>Liked Songs</span><span class="go"></span></div>
+        <div class="tile"><span class="cover c6"></span><span>AI DJ</span><span class="go"></span></div>
+      </div>
+      <h4>Made for you</h4>
+      <div class="cards">
+        <div class="pcard"><span class="cover c2"></span><b>Energetic Mix</b><span class="sub">Built from your most played</span></div>
+        <div class="pcard"><span class="cover c1"></span><b>Calm Mix</b><span class="sub">Slow, quiet, low skips</span></div>
+        <div class="pcard"><span class="cover c6"></span><b>DJ Set</b><span class="sub">Your AI DJ, live</span></div>
+        <div class="pcard"><span class="cover c3"></span><b>Daily Focus</b><span class="sub">Nova Lines, Kestrel and more</span></div>
+      </div>
+      <h4>Your playlists</h4>
+      <div class="cards">
+        <div class="pcard"><span class="cover c5"></span><b>Liked Songs</b><span class="sub">Playlist · You</span></div>
+        <div class="pcard"><span class="cover c6"></span><b>Road Trip</b><span class="sub">Playlist · You</span></div>
+        <div class="pcard"><span class="cover c4"></span><b>Gym</b><span class="sub">Playlist · You</span></div>
+        <div class="pcard"><span class="cover c1"></span><b>Study</b><span class="sub">Playlist · You</span></div>
+      </div>
+      </div>
+    </section>
+    <footer class="card bar">
+      <div class="now"><div class="art"></div><div><div>Midnight Drive</div><div class="artist">Nova Lines</div></div></div>
+      <div class="ctl"><div class="play"></div><div class="prog"></div></div>
+      <div class="vol"></div>
+    </footer>
+  </div>
+</main>
+<script>
+const DEFAULT = {
+  bg: '#080d1f', surface: '#0f1730', surface2: '#18224a', text: '#e8e4da', subtext: '#9aa3b5',
+  accent: '#e8765c', accentText: '#1a0e0b', radius: 10, sidebar: 240, gap: 8,
+  font: "'Segoe UI', system-ui, sans-serif"
+};
+const PRESETS = {
+  'Late-night drive (base)': DEFAULT,
+  'Slate': { ...DEFAULT, bg: '#14161a', surface: '#1b1e24', surface2: '#272b33', accent: '#5b8def', accentText: '#ffffff' },
+  'Warm': { ...DEFAULT, bg: '#16120f', surface: '#1e1915', surface2: '#2d251f', accent: '#e8a23a', accentText: '#1a1208' },
+  'Light': { ...DEFAULT, bg: '#f4f4f4', surface: '#ffffff', surface2: '#e6e6e6', text: '#121212', subtext: '#5c5c5c', accent: '#1db954', accentText: '#000000' }
+};
+const FONTS = {
+  'Segoe UI': "'Segoe UI', system-ui, sans-serif",
+  'Arial': 'Arial, sans-serif',
+  'Georgia': 'Georgia, serif',
+  'Consolas': 'Consolas, monospace'
+};
+const COLOR_LABELS = { bg: 'Background', surface: 'Panels', surface2: 'Hover and raised', text: 'Text', subtext: 'Secondary text', accent: 'Accent', accentText: 'Text on accent' };
+const KEY = 'aimp-theme-picker';
+let theme = { ...DEFAULT };
+const $ = id => document.getElementById(id);
+
+function apply() {
+  const s = document.documentElement.style;
+  for (const k of Object.keys(COLOR_LABELS)) s.setProperty('--' + k, theme[k]);
+  s.setProperty('--radius', theme.radius + 'px');
+  s.setProperty('--sidebar', theme.sidebar + 'px');
+  s.setProperty('--gap', theme.gap + 'px');
+  s.setProperty('--font', theme.font);
+  try { localStorage.setItem(KEY, JSON.stringify(theme)); } catch (e) {}
+}
+
+function sync() {
+  for (const k of Object.keys(COLOR_LABELS)) $('c-' + k).value = theme[k];
+  $('radius').value = theme.radius; $('sidebar').value = theme.sidebar; $('gap').value = theme.gap;
+  $('font').value = theme.font;
+}
+
+function normalize(t) {
+  const out = { ...DEFAULT };
+  for (const k of Object.keys(COLOR_LABELS)) if (/^#[0-9a-f]{6}$/i.test(t[k])) out[k] = t[k];
+  for (const k of ['radius', 'sidebar', 'gap']) if (Number.isFinite(t[k])) out[k] = t[k];
+  if (Object.values(FONTS).includes(t.font)) out.font = t.font;
+  return out;
+}
+
+for (const [k, label] of Object.entries(COLOR_LABELS)) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<span>${label}</span><input type="color" id="c-${k}">`;
+  $('colors').append(row);
+  row.querySelector('input').addEventListener('input', e => { theme[k] = e.target.value; apply(); });
+}
+for (const k of ['radius', 'sidebar', 'gap']) $(k).addEventListener('input', e => { theme[k] = +e.target.value; apply(); });
+for (const [name, value] of Object.entries(FONTS)) $('font').append(new Option(name, value));
+$('font').addEventListener('change', e => { theme.font = e.target.value; apply(); });
+for (const name of Object.keys(PRESETS)) $('preset').append(new Option(name, name));
+$('preset').addEventListener('change', e => { theme = normalize(PRESETS[e.target.value]); sync(); apply(); });
+$('reset').addEventListener('click', () => { theme = { ...DEFAULT }; $('preset').value = 'Late-night drive (base)'; sync(); apply(); });
+$('save').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(theme, null, 2)], { type: 'application/json' }));
+  a.download = 'theme.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$('load').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try { theme = normalize(JSON.parse(await f.text())); sync(); apply(); } catch (err) { alert('Not a valid theme file'); }
+  e.target.value = '';
+});
+
+const CATS = [['Calm', '#3b6f8f'], ['Energetic', '#c2410c'], ['Focus', '#6b4fb8'], ['Late night', '#2b3a67'], ['Workout', '#b02a37'], ['Chill', '#1f7a6d'], ['Party', '#a3267a'], ['Sleep', '#475569'], ['Road trip', '#8a6a1f'], ['Acoustic', '#7a5a3a'], ['Electronic', '#2563eb'], ['Made for you', '#1f6f43']];
+function renderBrowse(filter = '') {
+  const f = filter.trim().toLowerCase();
+  $('browse').innerHTML = '';
+  for (const [name, color] of CATS) {
+    if (f && !name.toLowerCase().includes(f)) continue;
+    const el = document.createElement('div');
+    el.className = 'bcat';
+    el.style.background = color;
+    el.textContent = name;
+    $('browse').append(el);
+  }
+}
+function show(view) {
+  $('view-home').hidden = view !== 'home';
+  $('view-search').hidden = view !== 'search';
+  document.querySelectorAll('.side .nav').forEach(n => n.classList.toggle('on', n.dataset.view === view));
+  if (view === 'search') $('q').focus();
+}
+document.querySelectorAll('.side .nav').forEach(n => n.addEventListener('click', () => show(n.dataset.view)));
+$('q').addEventListener('focus', () => show('search'));
+$('q').addEventListener('input', e => { show('search'); renderBrowse(e.target.value); });
+renderBrowse();
+
+try { const saved = JSON.parse(localStorage.getItem(KEY)); if (saved) theme = normalize(saved); } catch (e) {}
+sync(); apply();
+</script>
+</body>
+</html>

@@ -1,0 +1,440 @@
+// Reading and saving Midnight's own files: playlists, likes, music folders and lyric timing
+#include "ui_text.h"
+#include "ui_view.h"
+
+#include <fstream>
+#include <iomanip>
+#include <locale>
+#include <set>
+#include <sstream>
+
+// The new file is on the disk before it takes the old one's place, so a power cut leaves one of the two whole.
+bool AtomicWriteBytes(const std::wstring& path, const std::string& data)
+{
+    std::wstring tmp = path + L".tmp";
+    HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, data.data(), (DWORD)data.size(), &written, nullptr) && written == data.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+namespace {
+
+void AppendSerializedTracks(std::ostringstream& out, const std::vector<TrackItem>& tracks)
+{
+    for (const TrackItem& tr : tracks) {
+        out << "T\t" << CleanField(tr.path) << "\t" << CleanField(tr.title) << "\t" << CleanField(tr.artist) << "\t"
+            << CleanField(tr.genre) << "\t" << tr.bpm << "\t" << tr.duration << "\t" << CleanField(tr.art);
+        if (!tr.album.empty())
+            out << "\t" << CleanField(tr.album);
+        out << "\n";
+    }
+}
+
+void CollectAudioRecursive(const std::wstring& dir, std::vector<std::wstring>& out)
+{
+    std::wstring pattern = dir;
+    if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/')
+        pattern += L'\\';
+    std::wstring base = pattern;
+    pattern += L'*';
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE)
+        return;
+
+    std::vector<std::wstring> files;
+    std::vector<std::wstring> subdirs;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+            continue;
+        std::wstring full = base + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            subdirs.push_back(std::move(full));
+        else if (IsSupportedAudioFile(full))
+            files.push_back(std::move(full));
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+
+    auto ciLess = [](const std::wstring& a, const std::wstring& b) {
+        return CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_LESS_THAN;
+    };
+    std::sort(files.begin(), files.end(), ciLess);
+    std::sort(subdirs.begin(), subdirs.end(), ciLess);
+    for (auto& f : files)
+        out.push_back(std::move(f));
+    for (const auto& sub : subdirs)
+        CollectAudioRecursive(sub, out);
+}
+
+}  // namespace
+
+bool ParseHome(const std::string& utf8, Library& out)
+{
+    Library parsed;
+    std::istringstream stream(utf8);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::vector<std::wstring> f = Split(FromUtf8(line), L'\t');
+        if (f[0] == L"P" && f.size() >= 3) {
+            parsed.lists.push_back({f[1], f[2], {}, f.size() > 3 ? f[3] : L"", f.size() > 4 ? f[4] : L""});
+        } else if (f[0] == L"T" && f.size() >= 7 && !parsed.lists.empty()) {
+            parsed.lists.back().tracks.push_back(
+                {f[1], f[2], f[3], f[4], f.size() > 7 ? f[7] : L"", ToInt(f[5]), ToInt(f[6]), f.size() > 8 ? f[8] : L""});
+        }
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+bool LoadHomeFile(const std::wstring& path, Library& out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return ParseHome(buffer.str(), out);
+}
+
+std::string SerializeUserPlaylists(const Library& library)
+{
+    std::ostringstream out;
+    for (const PlaylistItem& list : library.lists) {
+        if (list.kind != L"user")
+            continue;
+        out << "P\t" << CleanField(list.name) << "\tuser";
+        if (!list.subtitle.empty() || !list.cover.empty()) {
+            out << "\t" << CleanField(list.subtitle);
+            if (!list.cover.empty())
+                out << "\t" << CleanField(list.cover);
+        }
+        out << "\n";
+        AppendSerializedTracks(out, list.tracks);
+    }
+    return out.str();
+}
+
+bool SaveUserPlaylistsFile(const std::wstring& path, const Library& library)
+{
+    return AtomicWriteBytes(path, SerializeUserPlaylists(library));
+}
+
+bool SaveAddedSongsFile(const std::wstring& path, const std::vector<TrackItem>& tracks)
+{
+    std::ostringstream out;
+    out << "P\tYour songs\tlibrary\n";
+    AppendSerializedTracks(out, tracks);
+    return AtomicWriteBytes(path, out.str());
+}
+
+bool LoadAddedSongsFile(const std::wstring& path, std::vector<TrackItem>& out)
+{
+    out.clear();
+    Library lib;
+    if (!LoadHomeFile(path, lib))
+        return false;
+    for (auto& list : lib.lists) {
+        for (auto& tr : list.tracks)
+            out.push_back(std::move(tr));
+    }
+    return true;
+}
+
+bool IsSupportedAudioFile(const std::wstring& path)
+{
+    size_t slash = path.find_last_of(L"\\/");
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash))
+        return false;
+    std::wstring ext = Lower(path.substr(dot));
+    static const wchar_t* const kAudioExts[] = {
+        L".mp3", L".flac", L".m4a", L".wav", L".ogg", L".opus", L".aac", L".wma", L".alac", L".aiff", L".ape", L".wv",
+    };
+    for (const wchar_t* ok : kAudioExts)
+        if (ext == ok)
+            return true;
+    return false;
+}
+
+std::wstring MusicPathKey(const std::wstring& path)
+{
+    if (path.empty())
+        return {};
+    std::wstring full = path;
+    std::replace(full.begin(), full.end(), L'/', L'\\');
+    DWORD length = GetFullPathNameW(full.c_str(), 0, nullptr, nullptr);
+    if (length) {
+        std::wstring absolute(length, L'\0');
+        DWORD written = GetFullPathNameW(full.c_str(), length, absolute.data(), nullptr);
+        if (written && written < length) {
+            absolute.resize(written);
+            full = std::move(absolute);
+        }
+    }
+    while (full.size() > 3 && full.back() == L'\\')
+        full.pop_back();
+    return Lower(full);
+}
+
+std::vector<std::wstring> CollectAudioFilesFromPaths(const std::vector<std::wstring>& paths)
+{
+    std::vector<std::wstring> raw;
+    std::set<std::wstring> inputs;
+    for (const std::wstring& p : paths) {
+        if (p.empty() || !inputs.insert(MusicPathKey(p)).second)
+            continue;
+        DWORD attr = GetFileAttributesW(p.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES)
+            continue;
+        if (attr & FILE_ATTRIBUTE_DIRECTORY)
+            CollectAudioRecursive(p, raw);
+        else if (IsSupportedAudioFile(p))
+            raw.push_back(p);
+    }
+    std::vector<std::wstring> unique;
+    std::set<std::wstring> seen;
+    for (auto& p : raw)
+        if (seen.insert(MusicPathKey(p)).second)
+            unique.push_back(std::move(p));
+    return unique;
+}
+
+TrackItem TrackFromPath(const std::wstring& path)
+{
+    TrackItem tr;
+    tr.path = path;
+    std::wstring name = FileNameOf(path);
+    size_t dot = name.find_last_of(L'.');
+    tr.title = (dot != std::wstring::npos && dot > 0) ? name.substr(0, dot) : name;
+    return tr;
+}
+
+bool ParseLikes(const std::string& utf8, std::vector<std::wstring>& out)
+{
+    std::vector<std::wstring> parsed;
+    std::istringstream stream(utf8);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        std::wstring path = FromUtf8(line);
+        if (!path.empty() && std::find(parsed.begin(), parsed.end(), path) == parsed.end())
+            parsed.push_back(std::move(path));
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+bool LoadLikesFile(const std::wstring& path, std::vector<std::wstring>& out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return ParseLikes(buffer.str(), out);
+}
+
+std::string SerializeLikes(const std::vector<std::wstring>& likes)
+{
+    std::ostringstream out;
+    for (const std::wstring& path : likes) {
+        std::wstring clean = path;
+        clean.erase(std::remove_if(clean.begin(), clean.end(), [](wchar_t c) { return c == L'\r' || c == L'\n'; }), clean.end());
+        if (!clean.empty())
+            out << Utf8(clean) << "\n";
+    }
+    return out.str();
+}
+
+bool SaveLikesFile(const std::wstring& path, const std::vector<std::wstring>& likes)
+{
+    return AtomicWriteBytes(path, SerializeLikes(likes));
+}
+
+std::string FormatLikeEvent(const std::wstring& songPath, int rating, long long at)
+{
+    std::ostringstream line;
+    line << "{\"path\":" << JsonString(songPath) << ",\"rating\":" << rating << ",\"at\":" << at << "}\n";
+    return line.str();
+}
+
+bool AppendLikeEventFile(const std::wstring& jsonlPath, const std::wstring& songPath, int rating, long long at)
+{
+    std::string line = FormatLikeEvent(songPath, rating, at);
+    std::ofstream file(jsonlPath, std::ios::app | std::ios::binary);
+    if (!file)
+        return false;
+    file.write(line.data(), (std::streamsize)line.size());
+    file.flush();
+    return (bool)file;
+}
+
+std::string FormatOpenedEvent(const std::wstring& day, const std::wstring& name, const std::wstring& subtitle)
+{
+    std::ostringstream line;
+    line << "{\"day\":" << JsonString(day) << ",\"name\":" << JsonString(name) << ",\"subtitle\":" << JsonString(subtitle) << "}\n";
+    return line.str();
+}
+
+bool AppendOpenedEventFile(const std::wstring& jsonlPath, const std::wstring& day, const std::wstring& name, const std::wstring& subtitle)
+{
+    std::string line = FormatOpenedEvent(day, name, subtitle);
+    std::ofstream file(jsonlPath, std::ios::app | std::ios::binary);
+    if (!file)
+        return false;
+    file.write(line.data(), (std::streamsize)line.size());
+    file.flush();
+    return (bool)file;
+}
+
+bool ParseMusicDirs(const std::string& utf8, std::vector<std::wstring>& out)
+{
+    std::vector<std::wstring> parsed;
+    std::set<std::wstring> seen;
+    std::istringstream stream(utf8);
+    std::string line;
+    while (std::getline(stream, line)) {
+        std::wstring wide = FromUtf8(line);
+        size_t start = wide.find_first_not_of(L" \t\r\n");
+        if (start == std::wstring::npos)
+            continue;
+        size_t end = wide.find_last_not_of(L" \t\r\n");
+        wide = wide.substr(start, end - start + 1);
+        if (wide.empty() || wide[0] == L'#')
+            continue;
+        if (seen.insert(MusicPathKey(wide)).second)
+            parsed.push_back(std::move(wide));
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+bool LoadMusicDirsFile(const std::wstring& path, std::vector<std::wstring>& out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return ParseMusicDirs(buffer.str(), out);
+}
+
+std::string SerializeMusicDirs(const std::vector<std::wstring>& dirs)
+{
+    std::ostringstream out;
+    out << "# One music folder per line. The engine adds every song it finds in them.\n";
+    for (const std::wstring& dir : dirs) {
+        std::string utf8 = Utf8(dir);
+        utf8.erase(std::remove_if(utf8.begin(), utf8.end(), [](char c) { return c == '\r' || c == '\n'; }), utf8.end());
+        if (!utf8.empty())
+            out << utf8 << "\n";
+    }
+    return out.str();
+}
+
+bool SaveMusicDirsFile(const std::wstring& path, const std::vector<std::wstring>& dirs)
+{
+    return AtomicWriteBytes(path, SerializeMusicDirs(dirs));
+}
+
+std::wstring FormatLyricOffset(double seconds)
+{
+    if (!std::isfinite(seconds) || std::fabs(seconds) < 1e-4)
+        return {};
+    long long tenths = std::llround(seconds * 10.0);
+    if (tenths == 0)
+        return {};
+    wchar_t sign = tenths > 0 ? L'+' : L'-';
+    long long absT = tenths > 0 ? tenths : -tenths;
+    return std::wstring(1, sign) + std::to_wstring(absT / 10) + L"." + std::to_wstring(absT % 10) + L" s";
+}
+
+bool ParseLyricsOffsets(const std::string& utf8, std::vector<std::pair<std::wstring, double>>& out)
+{
+    std::vector<std::pair<std::wstring, double>> parsed;
+    size_t startPos = 0;
+    SkipUtf8Bom(utf8, startPos);
+    std::istringstream stream(startPos ? utf8.substr(startPos) : utf8);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        size_t tab = line.find('\t');
+        if (tab == std::string::npos)
+            continue;
+        std::wstring songPath = FromUtf8(line.substr(0, tab));
+        if (songPath.empty())
+            continue;
+        std::string valStr = line.substr(tab + 1);
+        size_t vs = valStr.find_first_not_of(" \t");
+        if (vs == std::string::npos)
+            continue;
+        size_t ve = valStr.find_last_not_of(" \t");
+        valStr = valStr.substr(vs, ve - vs + 1);
+        std::istringstream numStream(valStr);
+        numStream.imbue(std::locale::classic());
+        double seconds = 0.0;
+        char trailing = '\0';
+        if (!(numStream >> seconds) || (numStream >> trailing) || !std::isfinite(seconds))
+            continue;
+        double rounded = RoundLyricOffset(seconds);
+        auto it = std::find_if(parsed.begin(), parsed.end(), [&](const auto& entry) {
+            return EqualsPathIgnoreCase(entry.first, songPath);
+        });
+        if (rounded == 0.0) {
+            if (it != parsed.end())
+                parsed.erase(it);
+        } else if (it != parsed.end()) {
+            it->first = std::move(songPath);
+            it->second = rounded;
+        } else {
+            parsed.emplace_back(std::move(songPath), rounded);
+        }
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+bool LoadLyricsOffsetsFile(const std::wstring& path, std::vector<std::pair<std::wstring, double>>& out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return ParseLyricsOffsets(buffer.str(), out);
+}
+
+std::string SerializeLyricsOffsets(const std::vector<std::pair<std::wstring, double>>& offsets)
+{
+    std::ostringstream out;
+    for (const auto& entry : offsets) {
+        std::string pathUtf8 = CleanField(entry.first);
+        double rounded = RoundLyricOffset(entry.second);
+        if (pathUtf8.empty() || rounded == 0.0)
+            continue;
+        std::ostringstream num;
+        num.imbue(std::locale::classic());
+        num << std::fixed << std::setprecision(3) << rounded;
+        std::string val = num.str();
+        while (val.size() > 2 && val.back() == '0' && val[val.size() - 2] != '.')
+            val.pop_back();
+        out << pathUtf8 << "\t" << val << "\n";
+    }
+    return out.str();
+}
+
+bool SaveLyricsOffsetsFile(const std::wstring& path, const std::vector<std::pair<std::wstring, double>>& offsets)
+{
+    return AtomicWriteBytes(path, SerializeLyricsOffsets(offsets));
+}

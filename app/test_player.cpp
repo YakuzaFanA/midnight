@@ -1,0 +1,498 @@
+// Queue, shuffle, repeat and session tests for Player, on a pretend Audio that only remembers what it was told.
+#include "bundle.h"
+#include "data_dir.h"
+#include "player.h"
+
+#include <cstdio>
+#include <random>
+#include <set>
+
+static std::wstring g_playing, g_next;
+static int g_state;  // 0 stopped, 1 paused, 2 playing
+static LONG g_serial;
+static double g_position;
+static int g_failures;
+static DWORD g_uiThread;
+static HANDLE g_tagRead, g_releaseTags;
+
+static void SlowTags(TrackItem& track)
+{
+    if (GetCurrentThreadId() != g_uiThread) {
+        SetEvent(g_tagRead);
+        WaitForSingleObject(g_releaseTags, 5000);
+    }
+    track.artist = L"Tagged Artist";
+}
+
+struct Audio::Impl {};
+Audio::Audio() {}
+Audio::~Audio() {}
+bool Audio::Open(HWND, UINT, const std::wstring&, bool) { return true; }
+void Audio::Close() {}
+bool Audio::Play(const std::wstring& path, bool paused)
+{
+    g_next.clear();
+    g_position = 0;
+    ++g_serial;
+    bool ok = path.find(L"missing") == std::wstring::npos;
+    g_playing = ok ? path : L"";
+    g_state = !ok ? 0 : paused ? 1 : 2;
+    return ok;
+}
+bool Audio::SetNext(const std::wstring& path)
+{
+    g_next = path.find(L"missing") == std::wstring::npos ? path : L"";
+    return g_next == path;
+}
+void Audio::Pause() { g_state = 1; }
+void Audio::Resume() { g_state = 2; }
+void Audio::Stop() { g_state = 0; g_playing.clear(); }
+bool Audio::Playing() const { return g_state == 2; }
+bool Audio::Paused() const { return g_state == 1; }
+LONG Audio::Serial() const { return g_serial; }
+double Audio::Position() const { return g_position; }
+double Audio::Duration() const { return 200; }
+bool Audio::SetPosition(double s) { g_position = s; return true; }
+void Audio::SetVolume(float) {}
+void Audio::SetCrossfade(double) {}
+void Audio::SetSpectrumDelay(int) {}
+void Audio::SetLevelling(bool) {}
+void Audio::SetEqualizer(bool, const std::array<float, kBands>&) {}
+static bool g_exclusive = false;
+static LPARAM g_outputSession = 0;
+void Audio::SetExclusive(bool on) { g_exclusive = on; }
+bool Audio::ExclusiveAvailable() const { return true; }
+bool Audio::ExclusiveActive() const { return g_exclusive; }
+void Audio::OnExclusiveDeviceChange(LPARAM session) { g_outputSession = session; }
+std::vector<std::wstring> Audio::Devices() const { return {L"Headphones"}; }
+std::wstring Audio::Device() const { return L""; }
+bool Audio::SetDevice(const std::wstring&) { return true; }
+
+#define CHECK(x)                                          \
+    do {                                                  \
+        if (!(x)) {                                       \
+            printf("line %d failed: %s\n", __LINE__, #x); \
+            ++g_failures;                                 \
+        }                                                 \
+    } while (0)
+
+// Each test starts from nothing: no saved state on disk and nothing playing in the pretend Audio. Without it a test
+// inherits the shuffle, repeat and playing song the one before it left, which changes from run to run.
+static void FreshStart(const std::wstring& dir)
+{
+    DeleteFileW((dir + L"\\app_state.tsv").c_str());
+    g_playing.clear();
+    g_next.clear();
+    g_state = 0;
+}
+
+static IAIMPPlaylist* Fill(Player& p, const wchar_t* name, std::vector<std::wstring> songs)
+{
+    IAIMPString* text = NewString(name);
+    IAIMPPlaylist* list = nullptr;
+    p.CreatePlaylist(text, TRUE, &list);
+    text->Release();
+    for (const std::wstring& song : songs) {
+        IAIMPString* path = NewString(song);
+        list->Add(path, 0, -1);
+        path->Release();
+    }
+    list->Release();  // the player keeps it
+    return list;
+}
+
+static void PlayIndex(Player& p, IAIMPPlaylist* list, int index)
+{
+    IAIMPPlaylistItem* item = nullptr;
+    list->GetItem(index, IID_IAIMPPlaylistItem, (void**)&item);
+    p.Play2(item);
+    item->Release();
+}
+
+// What Midnight does for "Add to queue" (at the end) and "Play next" (behind the current song)
+static void Queue(Player& p, IAIMPPlaylist* list, const wchar_t* song, bool next)
+{
+    int at = next ? p.current()->index + 1 : -1;
+    IAIMPString* path = NewString(song);
+    list->Add(path, 0, at);
+    path->Release();
+    IAIMPPlaylistItem* item = nullptr;
+    list->GetItem(next ? at : list->GetItemCount() - 1, IID_IAIMPPlaylistItem, (void**)&item);
+    p.Add(item, next);
+    item->Release();
+}
+
+// The song ends by itself: Audio asks for the next one and moves on to it
+static void SongEnds(Player& p)
+{
+    p.OnAudio((WPARAM)AudioEvent::NeedNext, g_serial);
+    if (g_next.empty()) {
+        g_state = 0;
+        p.OnAudio((WPARAM)AudioEvent::Ended, g_serial);
+        return;
+    }
+    g_playing = g_next;
+    g_next.clear();
+    ++g_serial;
+    p.OnAudio((WPARAM)AudioEvent::Advanced, g_serial);
+}
+
+static std::wstring Env(const wchar_t* name)
+{
+    std::wstring value(32767, L'\0');
+    value.resize(GetEnvironmentVariableW(name, &value[0], (DWORD)value.size()));
+    return value;
+}
+
+static bool Exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+static std::string Read(const std::wstring& path)
+{
+    std::string text;
+    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+        char buffer[1024];
+        text.assign(buffer, fread(buffer, 1, sizeof buffer, f));
+        fclose(f);
+    }
+    return text;
+}
+
+// A packaged copy brings its own tools; the portable one also keeps its data beside itself
+static void TestBundledTools(const std::wstring& temp)
+{
+    const std::wstring app = temp + L"midnight-bundle-t\u00e9st", roaming = app + L"-appdata", own = app + L"\\data";
+    const std::wstring normal = roaming + L"\\Midnight", earlier = roaming + L"\\AIMP-Spotify";
+    for (const std::wstring& file : {own + L"\\engine_path.txt", own + L"\\no_dj", own + L"\\no_online", own + L"\\no_discord",
+                                     normal + L"\\engine_path.txt", normal + L"\\no_dj", normal + L"\\no_online",
+                                     normal + L"\\no_discord", earlier + L"\\likes.txt", app + L"\\portable.txt",
+                                     app + L"\\python\\python.exe"})
+        DeleteFileW(file.c_str());
+    for (const std::wstring& folder : {normal, earlier})
+        RemoveDirectoryW(folder.c_str());
+    CreateDirectoryW(roaming.c_str(), nullptr);
+    CreateDirectoryW(app.c_str(), nullptr);
+    CreateDirectoryW((app + L"\\python").c_str(), nullptr);
+    const std::wstring path = Env(L"PATH");
+    SetEnvironmentVariableW(L"MIDNIGHT_DIR", nullptr);
+
+    UseBundledTools(app, roaming);  // a developer's build: nothing bundled, nothing touched
+    CHECK(Env(L"PATH") == path);
+    CHECK(!Exists(normal + L"\\engine_path.txt"));
+
+    fclose(_wfopen((app + L"\\python\\python.exe").c_str(), L"wb"));
+    UseBundledTools(app, roaming);  // installed by Setup
+    CHECK(Env(L"PATH") == app + L"\\python;" + app + L"\\ffmpeg;" + path);
+    CHECK(Env(L"MIDNIGHT_DIR").empty());
+    CHECK(Read(normal + L"\\engine_path.txt").find("midnight-bundle-t\xc3\xa9st\\engine\n") != std::string::npos);
+    CHECK(Exists(normal + L"\\no_dj"));
+    CHECK(Exists(normal + L"\\no_online") && Exists(normal + L"\\no_discord"));  // a new person starts with both off
+    for (const wchar_t* flag : {L"\\no_dj", L"\\no_online", L"\\no_discord"})
+        DeleteFileW((normal + flag).c_str());
+    UseBundledTools(app, roaming);  // a later start leaves the person's choices alone
+    CHECK(!Exists(normal + L"\\no_dj") && !Exists(normal + L"\\no_online") && !Exists(normal + L"\\no_discord"));
+
+    // A portable copy never touches the installed copy's data, not even to move an older folder
+    SetEnvironmentVariableW(L"PATH", path.c_str());
+    DeleteFileW((normal + L"\\engine_path.txt").c_str());
+    RemoveDirectoryW(normal.c_str());
+    CreateDirectoryW(earlier.c_str(), nullptr);
+    fclose(_wfopen((earlier + L"\\likes.txt").c_str(), L"wb"));
+    fclose(_wfopen((app + L"\\portable.txt").c_str(), L"wb"));
+    UseBundledTools(app, roaming);
+    CHECK(Env(L"MIDNIGHT_DIR") == own);
+    CHECK(Exists(own + L"\\engine_path.txt"));
+    CHECK(Exists(earlier + L"\\likes.txt"));
+    CHECK(!Exists(normal));
+    SetEnvironmentVariableW(L"MIDNIGHT_DIR", nullptr);
+    SetEnvironmentVariableW(L"PATH", path.c_str());
+    DeleteFileW((earlier + L"\\likes.txt").c_str());
+    RemoveDirectoryW(earlier.c_str());
+}
+
+// Saved things live in Midnight's own folder; an older version's folder is moved there, not lost
+static void TestDataFolder(const std::wstring& temp)
+{
+    const std::wstring roaming = temp + L"midnight-roaming-test";
+    const std::wstring mine = roaming + L"\\Midnight", earlier = roaming + L"\\AIMP-Spotify";
+    SetEnvironmentVariableW(L"MIDNIGHT_DIR", nullptr);
+    for (const std::wstring& file : {mine + L"\\likes.txt", earlier + L"\\likes.txt"})
+        DeleteFileW(file.c_str());
+    for (const std::wstring& folder : {mine, earlier, roaming})
+        RemoveDirectoryW(folder.c_str());
+
+    CreateDirectoryW(roaming.c_str(), nullptr);
+    CHECK(DataDirectory(roaming) == mine);  // a new person: nothing is made yet
+    CHECK(!Exists(mine));
+
+    CreateDirectoryW(earlier.c_str(), nullptr);
+    fclose(_wfopen((earlier + L"\\likes.txt").c_str(), L"wb"));
+    CHECK(DataDirectory(roaming) == mine);  // moved, with what was inside
+    CHECK(Exists(mine + L"\\likes.txt"));
+    CHECK(!Exists(earlier));
+
+    CreateDirectoryW(earlier.c_str(), nullptr);
+    CHECK(DataDirectory(roaming) == mine);  // both there: Midnight's own wins, the other is left alone
+    CHECK(Exists(earlier));
+
+    // An empty Midnight folder (made by something else) must not hide the older folder's data
+    DeleteFileW((mine + L"\\likes.txt").c_str());
+    CreateDirectoryW(mine.c_str(), nullptr);
+    fclose(_wfopen((earlier + L"\\likes.txt").c_str(), L"wb"));
+    CHECK(DataDirectory(roaming) == mine);
+    CHECK(Exists(mine + L"\\likes.txt"));
+    CHECK(!Exists(earlier));
+    CreateDirectoryW(earlier.c_str(), nullptr);
+
+    // A junction named Midnight points at somebody's chosen data folder: it stays, and the older folder is not moved over it
+    {
+        const std::wstring target = roaming + L"\\junction-target";
+        DeleteFileW((mine + L"\\likes.txt").c_str());
+        RemoveDirectoryW(mine.c_str());
+        CreateDirectoryW(target.c_str(), nullptr);
+        fclose(_wfopen((target + L"\\kept.txt").c_str(), L"wb"));
+        _wsystem((L"cmd /c mklink /J \"" + mine + L"\" \"" + target + L"\" >nul").c_str());
+        if (Exists(mine)) {
+            CHECK(DataDirectory(roaming) == mine);
+            CHECK(Exists(target + L"\\kept.txt"));
+            CHECK(Exists(earlier));  // not moved over the link
+        }
+        RemoveDirectoryW(mine.c_str());  // removes the link only
+        DeleteFileW((target + L"\\kept.txt").c_str());
+        RemoveDirectoryW(target.c_str());
+    }
+
+    SetEnvironmentVariableW(L"MIDNIGHT_DIR", L"C:\\somewhere");
+    CHECK(DataDirectory(roaming) == L"C:\\somewhere");
+    SetEnvironmentVariableW(L"MIDNIGHT_DIR", nullptr);
+    DeleteFileW((mine + L"\\likes.txt").c_str());
+    for (const std::wstring& folder : {mine, earlier, roaming})
+        RemoveDirectoryW(folder.c_str());
+}
+
+// Thousands of random queue and playback operations in a row (fixed seed): it must never crash, and what plays must be a
+// song that is in the list or the queue
+static void TestRandomOperations(const std::wstring& dir)
+{
+    for (unsigned seed : {1u, 2u, 3u}) {
+        std::mt19937 rng(seed);
+        FreshStart(dir);
+        Player p(dir);
+        std::vector<std::wstring> songs;
+        for (int i = 0; i < 40; ++i)
+            songs.push_back(i % 9 == 4 ? L"missing-" + std::to_wstring(i) : L"song-" + std::to_wstring(i));
+        IAIMPPlaylist* list = Fill(p, L"Random", songs);
+        std::set<std::wstring> everAdded(songs.begin(), songs.end());  // the only songs that may ever play
+        everAdded.insert(L"queued");
+        int played = 0;
+        for (int step = 0; step < 20000; ++step) {
+            const int count = list->GetItemCount();
+            switch (rng() % 14) {
+            case 0: if (count) PlayIndex(p, list, (int)(rng() % count)); break;
+            case 1: p.Next(); break;
+            case 2: p.Previous(); break;
+            case 3: p.TogglePlay(); break;
+            case 4: p.SetShuffle(rng() % 2); break;
+            case 5: p.SetRepeat(rng() % 2); break;
+            case 6: case 7:
+                if (p.current()) {  // as the app does it: the new song's place is clamped to the end of the list
+                    const bool next = rng() % 2;
+                    const int at = next ? p.current()->index + 1 : -1;
+                    IAIMPString* path = NewString(L"queued");
+                    list->Add(path, 0, at);
+                    path->Release();
+                    const int added = at >= 0 && at < list->GetItemCount() ? at : list->GetItemCount() - 1;
+                    IAIMPPlaylistItem* item = nullptr;
+                    if (SUCCEEDED(list->GetItem(added, IID_IAIMPPlaylistItem, (void**)&item)) && item) {
+                        p.Add(item, next);
+                        item->Release();
+                    }
+                }
+                break;
+            case 8: case 9: SongEnds(p); break;
+            case 10: if (count > 1) list->Delete2((int)(rng() % count)); break;
+            case 11: if (rng() % 50 == 0) list->DeleteAll(); break;
+            case 12: {
+                IAIMPString* path = NewString(L"added-" + std::to_wstring(step));
+                everAdded.insert(L"added-" + std::to_wstring(step));
+                list->Add(path, 0, count ? (int)(rng() % (count + 1)) : -1);
+                path->Release();
+                break;
+            }
+            default: p.ApplySettings(); p.RefreshNext(); break;
+            }
+            CHECK(g_state >= 0 && g_state <= 2);
+            CHECK(g_state == 0 || !g_playing.empty());
+            CHECK(g_playing.find(L"missing") == std::wstring::npos);
+            CHECK(g_playing.empty() || everAdded.count(g_playing));  // never a song nobody added
+            played += g_state == 2;
+        }
+        CHECK(played > 1000);  // it really did play for much of the time, so the checks above looked at something
+    }  // Fill already gave the list to the player, which frees it
+}
+
+int main()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    std::wstring dir = std::wstring(temp) + L"midnight-player-test";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    DeleteFileW((dir + L"\\app_state.tsv").c_str());
+    TestBundledTools(temp);
+    TestDataFolder(temp);
+    TestRandomOperations(dir);
+    {
+        g_uiThread = GetCurrentThreadId();
+        g_tagRead = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        g_releaseTags = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        Player p(dir, SlowTags);
+        CHECK(!p.settings.exclusive);
+        p.OnAudio((WPARAM)AudioEvent::ExclusiveDeviceChanged, 17);
+        CHECK(g_outputSession == 17);
+        IAIMPPlaylist* list = Fill(p, L"Unscanned", {L"C:\\test-music\\unscanned.mp3"});
+        IAIMPPlaylistItem* item = nullptr;
+        list->GetItem(0, IID_IAIMPPlaylistItem, (void**)&item);
+        IAIMPFileInfo* info = nullptr;
+        CHECK(SUCCEEDED(item->GetValueAsObject(AIMP_PLAYLISTITEM_PROPID_FILEINFO, IID_IAIMPFileInfo, (void**)&info)));
+        CHECK(info != nullptr);
+        if (info) {
+            IAIMPString* artist = nullptr;
+            CHECK(FAILED(info->GetValueAsObject(AIMP_FILEINFO_PROPID_ARTIST, IID_IAIMPString, (void**)&artist)));
+            if (artist)
+                artist->Release();
+            info->Release();
+        }
+        CHECK(WaitForSingleObject(g_tagRead, 1000) == WAIT_OBJECT_0);
+        bool ready = true;
+        CHECK(p.Info(L"C:\\test-music\\unscanned.mp3", &ready).title == L"unscanned" && !ready);
+        SetEvent(g_releaseTags);
+        TrackItem tagged;
+        for (ULONGLONG deadline = GetTickCount64() + 1000; !ready && GetTickCount64() < deadline;) {
+            tagged = p.Info(L"C:\\test-music\\unscanned.mp3", &ready);
+            if (!ready)
+                Sleep(1);
+        }
+        CHECK(ready && tagged.artist == L"Tagged Artist");
+        item->Release();
+    }
+    CloseHandle(g_tagRead);
+    CloseHandle(g_releaseTags);
+    {
+        FreshStart(dir);
+        Player p(dir);
+        IAIMPPlaylist* list = Fill(p, L"Mix \x2665", {L"a", L"b", L"c", L"d"});
+        PlayIndex(p, list, 1);
+        CHECK(g_playing == L"b" && p.GetState() == 2);
+
+        // Queued songs play in the order they were added, then the list carries on where it was
+        Queue(p, list, L"q1", false);
+        Queue(p, list, L"q2", false);
+        Queue(p, list, L"first", true);
+        for (const wchar_t* expected : {L"first", L"q1", L"q2", L"c", L"d"}) {
+            SongEnds(p);
+            CHECK(g_playing == expected);
+        }
+        SongEnds(p);
+        CHECK(p.GetState() == 0);
+        p.TogglePlay();
+        CHECK(g_playing == L"d");
+        p.SetRepeat(true);
+        p.Next();
+        CHECK(g_playing == L"a");
+        p.SetRepeat(false);
+
+        // The line-up follows a change made after the next song was already chosen
+        p.OnAudio((WPARAM)AudioEvent::NeedNext, g_serial);
+        CHECK(g_next == L"b");
+        Queue(p, list, L"late", true);
+        p.RefreshNext();
+        CHECK(g_next == L"late");
+        list->Delete2(p.current()->index + 1);
+        p.RefreshNext();
+        CHECK(g_next == L"b");
+        p.OnAudio((WPARAM)AudioEvent::Advanced, g_serial - 1);  // about an older song
+        CHECK(p.current()->path == L"a");
+
+        // Previous restarts a song that has been playing a while
+        p.Next();
+        g_position = 30;
+        p.Previous();
+        CHECK(g_playing == L"b" && g_position == 0);
+        p.Previous();
+        CHECK(g_playing == L"a");
+    }
+    {
+        FreshStart(dir);
+        Player p(dir);  // songs that are gone are skipped; a list with none left stops instead of going round forever
+        IAIMPPlaylist* list = Fill(p, L"Gone", {L"missing1", L"missing2", L"x", L"missing3"});
+        PlayIndex(p, list, 0);
+        CHECK(g_playing == L"x");
+        SongEnds(p);
+        CHECK(p.GetState() == 0);
+        list = Fill(p, L"All gone", {L"missing1", L"missing2"});
+        p.SetRepeat(true);
+        PlayIndex(p, list, 0);
+        CHECK(p.GetState() == 0);
+        p.SetRepeat(false);
+    }
+    {
+        FreshStart(dir);
+        Player p(dir);
+        std::vector<std::wstring> songs;
+        for (int i = 0; i < 40; ++i)
+            songs.push_back(L"s" + std::to_wstring(i));
+        IAIMPPlaylist* list = Fill(p, L"Long", songs);
+        PlayIndex(p, list, 5);
+        p.SetShuffle(true);
+        std::set<std::wstring> heard{g_playing};
+        for (int i = 0; i < 39; ++i) {
+            SongEnds(p);
+            heard.insert(g_playing);
+        }
+        CHECK(heard.size() == 40);  // every song once
+        p.SetShuffle(false);
+        auto* raw = static_cast<Playlist*>(list);
+        bool ordered = true;
+        for (int i = 0; i < 40; ++i)
+            ordered = ordered && raw->items[i]->path == songs[i];
+        CHECK(ordered);
+
+        // Refilling the list that is playing, as Midnight does when a playlist is started again
+        p.SetShuffle(true);
+        list->DeleteAll();
+        for (const wchar_t* song : {L"n0", L"n1", L"n2"}) {
+            IAIMPString* path = NewString(song);
+            list->Add(path, 0, -1);
+            path->Release();
+        }
+        PlayIndex(p, list, 2);
+        CHECK(g_playing == L"n2" && raw->shuffled && raw->items[0]->path == L"n2");
+        g_position = 42;
+        p.settings.bands[3] = 4.0f;
+        p.settings.levelling = false;
+        p.settings.visualizerSync = -40;
+        p.settings.exclusive = true;
+        p.SetVolume(0.5f);
+        p.Save();
+    }
+    {
+        Player p(dir);  // the next run starts paused on the same song, and opens it only when Play is pressed
+        g_playing.clear();
+        g_state = 0;
+        double at = 0;
+        p.GetPosition(&at);
+        CHECK(p.current() && p.current()->path == L"n2" && at == 42 && p.GetState() == 1 && g_playing.empty());
+        CHECK(p.settings.bands[3] == 4.0f && !p.settings.levelling && p.settings.volume == 0.5f && p.settings.shuffle);
+        CHECK(p.settings.visualizerSync == -40);
+        CHECK(p.settings.exclusive);
+        p.ApplySettings();
+        CHECK(g_exclusive);
+        p.TogglePlay();
+        CHECK(g_playing == L"n2" && g_position == 42 && p.GetState() == 2);
+        p.Next();
+        CHECK(g_playing == L"n0" || g_playing == L"n1");
+    }
+    DeleteFileW((dir + L"\\app_state.tsv").c_str());
+    RemoveDirectoryW(dir.c_str());
+    printf(g_failures ? "%d player checks failed\n" : "all player checks passed\n", g_failures);
+    return g_failures != 0;
+}

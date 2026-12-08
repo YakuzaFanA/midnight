@@ -1,0 +1,188 @@
+import os
+
+import autolists
+import djset
+import library
+import taste
+from datafile import write_text
+from library import in_roots
+from store import Store
+
+KINDS_FOR_BROWSE = 'browse'
+TRACK_FIELDS = ('id', 'title', 'artist', 'album', 'genre', 'bpm', 'duration', 'art')
+RECENT = 12
+MOOD_SIZE = 40
+
+
+def on_disk(path):
+    """True while the song file is still there (deleted or moved songs leave Your songs)."""
+    return taste.on_disk(path)
+
+
+def view(track):
+    return {k: track.get(k) for k in TRACK_FIELDS}
+
+
+def playlist(name, kind, ids, by_id, subtitle=''):
+    item = {'name': name, 'kind': kind, 'tracks': [view(by_id[i]) for i in ids if i in by_id]}
+    if subtitle:
+        item['subtitle'] = subtitle
+    return item
+
+
+def home(store, plays_path, today=None, hour=None, data_dir=None):
+    real = getattr(store, 'path', ':memory:') not in (None, '', ':memory:')
+    # deleted or moved songs leave the saved mixes and Recently played too
+    by_id = {t['id']: t for t in store.tracks() if not real or taste.on_disk(t['id'])}
+    cache_dir = (os.path.dirname(plays_path) or None) if data_dir is None else data_dir
+    lists = [playlist(p['name'], p['kind'], p['tracks'], by_id, p.get('subtitle', ''))
+             for p in autolists.refresh(store, today, hour=hour, data_dir=cache_dir)]
+    recent, seen, seen_songs = [], set(), set()
+    for p in sorted(store.plays(), key=lambda p: -p['at']):
+        tid = p['track_id']
+        if tid not in seen and tid in by_id:
+            key = taste.song_key(by_id[tid])
+            if key and key in seen_songs:
+                continue
+            seen.add(tid)
+            if key:
+                seen_songs.add(key)
+            recent.append(by_id[tid])
+    return {'playlists': lists, 'recent': [view(t) for t in recent[:RECENT]], 'moods': list(taste.MOODS)}
+
+
+def mood(store, name):
+    if name not in taste.MOODS:
+        return None
+    songs = taste.Taste(store)
+    by_id = {t['id']: t for t in songs.tracks}
+    return playlist(name.replace('_', ' ').title() + ' Mix', 'mood', songs.generate(name, MOOD_SIZE), by_id)
+
+
+def clean(value):
+    return str(value if value is not None else '').replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+
+
+def lines(lists):
+    for playlist in lists:
+        sub = clean(playlist.get('subtitle') or '')
+        header = f"P\t{clean(playlist['name'])}\t{clean(playlist['kind'])}"
+        yield f"{header}\t{sub}" if sub else header
+        for t in playlist['tracks']:
+            bpm = int(t['bpm']) if t.get('bpm') else 0
+            duration = int(t['duration']) if t.get('duration') else 0
+            yield '\t'.join(('T', clean(t['id']), clean(t.get('title')), clean(t.get('artist')), clean(t.get('genre')),
+                             str(bpm), str(duration), clean(t.get('art')), clean(t.get('album'))))
+
+
+def _dj_block(home_path):
+    """The lines of the DJ block already in home.tsv, or []."""
+    try:
+        with open(home_path, encoding='utf-8', errors='replace') as f:
+            rows = [line.rstrip('\r\n') for line in f]
+    except OSError:
+        return []
+    inside, out = False, []
+    for line in rows:
+        row = line.split('\t')
+        if row and row[0] == 'P':
+            if inside:
+                break
+            inside = len(row) >= 3 and row[1] == 'DJ' and row[2] == 'dj'
+        if inside:
+            out.append(line)
+    return out
+
+
+def _dj_paths(dj_lines):
+    out = []
+    for line in dj_lines:
+        row = line.split('\t')
+        if row[0] == 'T' and len(row) >= 2 and row[1]:
+            out.append(row[1])
+    return out
+
+
+def current_dj_set(home_path):
+    """The song paths of the DJ block already in home.tsv, or []."""
+    return _dj_paths(_dj_block(home_path))
+
+
+def without_doubles(tracks, liked):
+    """One file per song: same title (versions in brackets are other songs), same first artist, same length within 2 s.
+    A liked file is always shown; otherwise the best copy (rated, then FLAC)."""
+    kept, seen, kept_paths = [], {}, set()
+    for t in sorted(tracks, key=lambda t: (os.path.normcase(t['id']) in liked, taste.track_preference(t)), reverse=True):
+        path = library.path_key(t['id'])
+        if path in kept_paths:
+            continue
+        key, length = taste.song_key(t), t.get('duration')
+        if key and key[1] and length:
+            lengths = seen.setdefault((taste._normalize_text(t['title']), key[1]), [])
+            if os.path.normcase(t['id']) not in liked and any(abs(length - other) <= 2 for other in lengths):
+                continue
+            lengths.append(length)
+        kept.append(t)
+        kept_paths.add(path)
+    return kept
+
+
+def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
+    """DJ set, auto playlists, recently played, and one browse playlist per mood, in the order the window shows them.
+
+    Your songs holds only what is inside the music folders. dj_set: the session's DJ songs to keep (picked by the DJ
+    together with its recorded opening); a new set is built only when there is none."""
+    data = home(store, plays_path, today=today, hour=hour)
+    by_id = {t['id']: t for t in store.tracks() if on_disk(t['id'])}   # a deleted song leaves the kept DJ set too
+    picked = []
+    seen_songs = set()
+    for tid in [i for i in dj_set or () if i in by_id and in_roots(i, roots)] or djset.build(store, today=today, hour=hour, roots=roots):
+        key = taste.song_key(by_id[tid])
+        if key and key in seen_songs:
+            continue
+        if key:
+            seen_songs.add(key)
+        picked.append(tid)
+    dj_tracks = [view(by_id[i]) for i in picked if i in by_id]
+    lists = ([{'name': 'DJ', 'kind': 'dj', 'tracks': dj_tracks}] if dj_tracks else []) + list(data['playlists'])
+    if data['recent']:
+        lists.append({'name': 'Recently played', 'kind': 'recent', 'tracks': data['recent']})
+    mine = [t for t in store.tracks() if in_roots(t['id'], roots) and on_disk(t['id'])]   # not deleted or moved
+    try:
+        with open(os.path.join(os.path.dirname(plays_path), 'likes.txt'), encoding='utf-8-sig', errors='replace') as f:
+            liked = {os.path.normcase(line) for line in f.read().splitlines()}
+    except OSError:
+        liked = set()
+    everything = sorted(without_doubles(mine, liked), key=lambda t: ((t.get('artist') or '~').lower(), (t.get('title') or '').lower()))
+    lists.append({'name': 'Your songs', 'kind': 'library', 'tracks': [view(t) for t in everything]})
+    for name in data['moods']:
+        picked_mood = mood(store, name)
+        lists.append({'name': picked_mood['name'], 'kind': KINDS_FOR_BROWSE, 'tracks': picked_mood['tracks']})
+    return lists
+
+
+def _replace_dj_in_lines(out_lines, dj_block):
+    if out_lines and out_lines[0].split('\t')[:3] == ['P', 'DJ', 'dj']:
+        end = next((i for i in range(1, len(out_lines)) if out_lines[i].startswith('P\t')), len(out_lines))
+        return dj_block + out_lines[end:]
+    return dj_block + out_lines
+
+
+def write_home(store, plays_path, out_path, roots=(), today=None, hour=None):
+    """Writes home.tsv for the plugin window, keeping its current DJ set (so a recorded opening still matches the
+    first song). The file is replaced in one step so the plugin never reads half of it."""
+    before_block = _dj_block(out_path)
+    out_lines = list(lines(home_lists(store, plays_path, roots, today=today, hour=hour,
+                                      dj_set=_dj_paths(before_block))))
+    after_block = _dj_block(out_path)   # the DJ can have written a new set while the lists were built
+    if _dj_paths(after_block) and after_block != before_block:
+        out_lines = _replace_dj_in_lines(out_lines, after_block)
+    write_text(out_path, '\n'.join(out_lines) + '\n')
+
+
+def export_all(data_dir):
+    store = Store(os.path.join(data_dir, 'taste.db'))
+    try:
+        write_home(store, os.path.join(data_dir, 'plays.jsonl'), os.path.join(data_dir, 'home.tsv'), library.read_roots(data_dir))
+    finally:
+        store.close()

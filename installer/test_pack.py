@@ -1,0 +1,45 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import pack
+
+
+class Packing(unittest.TestCase):
+    def test_both_packages_stage_wasapi_next_to_bass(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(pack, 'copy') as copy, \
+                mock.patch.object(pack, 'tracked', return_value=[]), \
+                mock.patch.object(pack, 'personal_check'), mock.patch.object(pack, 'archive', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                pack.stage(root)
+            copy.assert_any_call('app/build/bass.dll', root)
+            copy.assert_any_call('app/build/basswasapi.dll', root)
+            copy.assert_any_call('app/fonts/Figtree-Regular.ttf', os.path.join(root, 'fonts'))
+            copy.assert_any_call('app/fonts/Figtree-Bold.ttf', os.path.join(root, 'fonts'))
+
+    def test_tracked_files_with_odd_names_come_back_whole(self):
+        with tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(repo, 'engine'))
+            names = ['café ñ.py', 'with space.py', 'plain.py']
+            for name in names:
+                open(os.path.join(repo, 'engine', name), 'w').close()
+            subprocess.run(['git', '-C', repo, 'init', '-q'], check=True)
+            subprocess.run(['git', '-C', repo, 'add', '-A'], check=True)
+            self.assertEqual(sorted(pack.tracked(repo, 'engine')), sorted('engine/' + n for n in names))
+
+    def test_tests_and_stress_tests_are_not_shipped(self):
+        for name in ('test_art.py', 'stress_engine.py', 'sesame_server.py', 'voice_base.py', 'dj_voice_ref.wav'):
+            self.assertFalse(pack.shipped(name), name)
+        for name in ('taste.py', 'store.py', 'dj.py', 'djlines_bank.json'):
+            self.assertTrue(pack.shipped(name), name)
+
+    def test_a_missing_inno_setup_stops_the_build(self):
+        with mock.patch.dict(os.environ, {'ProgramFiles': 'nowhere', 'ProgramFiles(x86)': 'nowhere', 'LOCALAPPDATA': 'nowhere'}):
+            with self.assertRaises(SystemExit):
+                pack.inno_compiler()
+
+
+if __name__ == '__main__':
+    unittest.main()
