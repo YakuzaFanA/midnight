@@ -1,6 +1,6 @@
 # Midnight
 
-A music player for the songs already on your PC. It learns what you play and makes mixes from it, all on your computer.
+A music player based and inspired by the Spotify desktop player. it only plays songs you already have on your PC. Midnight has many features including that it can learn your favorite song, make playlist and daily mixes, visualizer, and discord RPC and many more that can be read below
 
 ![Midnight home screen](docs/img/home.png)
 
@@ -16,13 +16,16 @@ A music player for the songs already on your PC. It learns what you play and mak
 
 ![Full-screen lyrics](docs/img/lyrics.png)
 
+## Why I made Midnight
+Honestly, It first started as a AIMP plugin to just get that Spotify look and feel, But then slowly turned into its own thing, I did vibecoded it and I will admit that, but I made sure to test everything before even considering a public release and I debugged and test every time, and hopefully who reads this can get past that and give it a try.
+
 ## Download
 
 Get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
 
 ## Privacy
 
-Everything runs on your PC. Online lookups are off on a fresh copy. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests.
+Everything runs and stays on your PC. Online lookups are off by default. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests.
 
 ## How it works
 
