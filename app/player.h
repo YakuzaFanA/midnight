@@ -21,7 +21,7 @@
 #include "ui_view.h"
 
 // Midnight was written against AIMP's plugin interfaces. These classes are the app's own implementation of the ones it
-// uses, so the same interface code (plugin/ui_aimp.cpp) runs without AIMP.
+// uses, so the same interface code (plugin/ui_host.cpp) runs without AIMP.
 
 #define NOT_USED(signature) signature override { return E_NOTIMPL; }
 

@@ -482,6 +482,14 @@ struct Audio::Impl {
         return false;
     }
 
+    // Exclusive mode leaves BASS's own output stopped (BASS_ERROR_START), so start it and try again
+    bool PlayOut(BOOL restart)
+    {
+        if (BASS_ChannelPlay(out, restart))
+            return true;
+        return BASS_ErrorGetCode() == BASS_ERROR_START && BASS_Start() && BASS_ChannelPlay(out, restart);
+    }
+
     bool StartOutput(double seconds, bool allowExclusive = true)
     {
         FreeExclusive();
@@ -494,7 +502,7 @@ struct Audio::Impl {
         if (!current->Seek(seconds))
             return false;
         BASS_ChannelSetAttribute(out, BASS_ATTRIB_VOL, volume);
-        return BASS_ChannelPlay(out, TRUE);
+        return PlayOut(TRUE);
     }
 
     DWORD OutputData(void* buffer, DWORD length) const
@@ -599,7 +607,7 @@ bool Audio::Play(const std::wstring& path, bool startPaused)
     if (impl_->exclusive && ExclusiveAvailable())
         return impl_->StartOutput(0);
     BASS_ChannelSetAttribute(impl_->out, BASS_ATTRIB_VOL, impl_->volume);
-    return BASS_ChannelPlay(impl_->out, TRUE);
+    return impl_->PlayOut(TRUE);
 }
 
 bool Audio::SetNext(const std::wstring& path)
@@ -641,7 +649,7 @@ void Audio::Resume()
         }
         Impl::Lock lock(*impl_);
         impl_->paused = false;
-        BASS_ChannelPlay(impl_->out, FALSE);
+        impl_->PlayOut(FALSE);
         BASS_ChannelSlideAttribute(impl_->out, BASS_ATTRIB_VOL, impl_->volume, kVolumeSlideMs);
     }
 }

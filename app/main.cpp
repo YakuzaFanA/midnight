@@ -1,4 +1,4 @@
-// Midnight as its own Windows app: the window, and the services plugin.cpp and ui_aimp.cpp ask their host for.
+// Midnight as its own Windows app: the window, and the services plugin.cpp and ui_host.cpp ask their host for.
 #include "bundle.h"
 #include "data_dir.h"
 #include "player.h"

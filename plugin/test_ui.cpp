@@ -4379,7 +4379,7 @@ int main(int argc, char** argv)
     {
         wchar_t tmpRoot[MAX_PATH]{};
         GetTempPathW(MAX_PATH, tmpRoot);
-        std::wstring featDir = std::wstring(tmpRoot) + L"aimp_midnight_feat_" + std::to_wstring(GetCurrentProcessId());
+        std::wstring featDir = std::wstring(tmpRoot) + L"midnight_feat_" + std::to_wstring(GetCurrentProcessId());
         CreateDirectoryW(featDir.c_str(), nullptr);
 
         // Create two tiny solid BMP/PNG cover images on disk

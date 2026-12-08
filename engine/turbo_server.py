@@ -197,7 +197,7 @@ def reference_clip():
     import librosa
     clips = [librosa.load(path, sr=base.RATE)[0] for path, _text in base.REFS]
     joined = np.concatenate([clips[0], np.zeros(int(base.RATE * 0.3), np.float32), clips[1]])
-    out = os.path.join(tempfile.gettempdir(), 'aimp_midnight_voice_ref.wav')
+    out = os.path.join(tempfile.gettempdir(), 'midnight_voice_ref.wav')
     sf.write(out, joined, base.RATE)
     return out
 

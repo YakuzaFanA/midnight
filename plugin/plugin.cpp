@@ -16,7 +16,7 @@
 #include "apiPlayer.h"
 #include "apiPlugin.h"
 #include "data_dir.h"
-#include "ui_aimp.h"
+#include "ui_host.h"
 
 namespace {
 

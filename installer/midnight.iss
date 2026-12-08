@@ -28,7 +28,7 @@ OutputBaseFilename=MidnightSetup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)}
 VersionInfoDescription=Midnight setup
 
 [Tasks]

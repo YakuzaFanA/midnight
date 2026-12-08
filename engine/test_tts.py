@@ -286,7 +286,7 @@ class LocalVoice(unittest.TestCase):
         local.assert_not_called()
 
     def test_starting_the_server_is_throttled(self):
-        stamp = os.path.join(tempfile.gettempdir(), 'aimp_midnight_voice_started')
+        stamp = os.path.join(tempfile.gettempdir(), 'midnight_voice_started')
         with open(stamp, 'w') as f:
             f.write('x')
         self.addCleanup(lambda: os.path.exists(stamp) and os.unlink(stamp))

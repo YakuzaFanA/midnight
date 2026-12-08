@@ -38,7 +38,6 @@ See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scori
 | `app/` | The Windows app: window, audio, player |
 | `plugin/` | The screen and the code around it |
 | `engine/` | Python: taste, mixes, lyrics, covers, sync, DJ |
-| `android/` | The phone app |
 | `installer/` | Builds the Setup exe and the zip |
 
 ## Building from source

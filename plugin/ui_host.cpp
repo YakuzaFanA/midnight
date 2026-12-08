@@ -1,5 +1,5 @@
 #include "ui_text.h"
-#include "ui_aimp.h"
+#include "ui_host.h"
 
 #include <mmsystem.h>
 #include <shellapi.h>
@@ -545,7 +545,7 @@ bool HomeWindow::VoiceAvailable()
     }).empty();
 }
 
-// Loads the DJ's models only when the DJ is first used, so opening AIMP leaves the graphics card alone.
+// Loads the DJ's models only when the DJ is first used, so opening Midnight leaves the graphics card alone.
 bool HomeWindow::WarmUpDj()
 {
     if (!voiceExpected_ || warmStarted_)
@@ -561,7 +561,7 @@ bool HomeWindow::WarmUpDj()
     return true;
 }
 
-// Frees the graphics card when the DJ is turned off or AIMP closes: the voice server quits and the line model unloads.
+// Frees the graphics card when the DJ is turned off or Midnight closes: the voice server quits and the line model unloads.
 void HomeWindow::ReleaseDjModels()
 {
     if (!voiceExpected_ || !warmStarted_)
@@ -949,7 +949,7 @@ void HomeWindow::Open()
     SyncQueue();
     StartDjTimer();
     InstallFormDropTarget();
-    // Shown without blocking; if AIMP will not show a modeless form, fall back to a modal window.
+    // Shown without blocking; if the host will not show a modeless form, fall back to a modal window.
     form->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 1);
     if (!form->HasHandle() || !IsWindowVisible(form->GetHandle())) {
         form->ShowModal();
@@ -966,7 +966,7 @@ void WINAPI HomeWindow::OnCloseQuery(IAIMPUIForm*, BOOL* canClose)
         quitting_ = true;
         HRESULT result = dispatcher_->Send(AIMP_MSG_CMD_QUIT, 0, nullptr);
         if (FAILED(result))
-            Log("quit AIMP", result);
+            Log("quit Midnight", result);
     }
 }
 
@@ -1621,7 +1621,7 @@ void WINAPI HomeWindow::OnDraw(IUnknown*, HCANVAS canvas, const RECT r)
     int width = r.right - r.left, height = r.bottom - r.top;
     if (width <= 0 || height <= 0)
         return;
-    // Note the scale AIMP draws at (display scaling) whenever it changes, to tell a mouse/picture mismatch apart
+    // Note the scale the host draws at (display scaling) whenever it changes, to tell a mouse/picture mismatch apart
     XFORM xf{1, 0, 0, 1, 0, 0};
     int mode = GetGraphicsMode(canvas);
     if (mode == GM_ADVANCED)

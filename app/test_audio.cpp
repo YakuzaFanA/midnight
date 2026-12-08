@@ -664,6 +664,15 @@ int wmain()
     CHECK(WriteBytes(corruptFile, {'N', 'O', 'T', '_', 'A', 'U', 'D', 'I', 'O', 0, 1, 2, 3, 4}));
     TestExclusive(win, wavA, wav48);
 
+    // Exclusive mode can leave BASS output stopped; playing must start it again
+    {
+        Audio audio;
+        CHECK(audio.Open(win.hwnd, kAudioMsg, L"", true));
+        BASS_Pause();
+        CHECK(audio.Play(wavA) && audio.Playing());
+        audio.Close();
+    }
+
     // 1. Open, Devices(), Device()
     {
         Audio audio;

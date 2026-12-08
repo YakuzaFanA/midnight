@@ -1,6 +1,6 @@
 # Midnight: how the code works
 
-Midnight is one music player in three parts: a Windows app (C++), a Python engine that learns your taste, and an Android app (Kotlin). The desktop app and the phone app share ideas, not code.
+Midnight is a Windows music player in two parts: the app (C++) and a Python engine that learns your taste. The phone app is not in this repo; the engine only holds the phone sync side.
 
 ## Folders
 
@@ -9,7 +9,6 @@ Midnight is one music player in three parts: a Windows app (C++), a Python engin
 | `app/` | The standalone Windows app: window, audio, playlist and player state |
 | `plugin/` | The screen (`ui_view.*`), the glue to the player (`ui_aimp.*`), file reading and saving (`ui_files.cpp`), Discord status |
 | `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
-| `android/` | The phone app |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
 | `tools/`, `theme-picker/`, `skin/` | Voice tuning tools, a theme picker page, an old AIMP skin |
 | `vendor/` | Third-party libraries (BASS audio, the AIMP SDK headers). Never edited in place |
@@ -80,19 +79,6 @@ Everything is stored in `taste.db` (`store.py`) and in small files in the data f
 - `dj_*`, `music_facts.json`, `feelings.json`: DJ and song facts
 - `exclusive.log`: why exclusive mode did or did not work
 - `phone_sync_*`: phone sync keys and state
-
-## The Android app
-
-Kotlin and Compose, in `android/app/src/main/java/app/midnight/player/`:
-
-- `scan/`: finds songs through the system folder picker (no storage permission) and reads tags
-- `data/`: library, models, backup and restore
-- `taste/`: the same ideas as the desktop engine, written in Kotlin (taste scores, moods, mixes, smart shuffle, lyrics, playlist suggestions)
-- `playback/`: the playback service and the connection the screens use
-- `net/`: the online lookups
-- `ui/`: screens, theme, covers, audio output picker
-
-The desktop and the phone keep the same behaviour, but each is built on its own. Features are not mirrored on purpose.
 
 ## Building and shipping
 

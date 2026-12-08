@@ -107,6 +107,8 @@ def main(version):
                 for name in files:
                     full = os.path.join(folder, name)
                     z.write(full, os.path.relpath(full, tmp))
+            with open(os.path.join(REPO, 'installer', 'midnight-linux.sh'), 'rb') as f:  # Linux (Wine) helper: zip only
+                z.writestr('Midnight/midnight-linux.sh', f.read().replace(b'\r\n', b'\n'))  # bash chokes on Windows line ends
             z.writestr('Midnight/portable.txt', 'Midnight keeps everything it saves in the data folder beside this file.\n')
         print(portable, os.path.getsize(portable) // 1000000, 'MB')
 

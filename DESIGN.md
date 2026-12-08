@@ -1,6 +1,6 @@
 # Midnight — Design direction
 
-Applies to the AIMP window (`plugin/ui_view.cpp`) and the theme picker (`theme-picker/index.html`). Read it before touching any UI.
+Applies to the AIMP window (`plugin/ui_view.cpp`) and the theme picker (`theme-picker/index.html`). Read it with `RULES.md` before touching any UI.
 
 **Source of direction.** Mood, cover style and layered surfaces come from the owner's answers: *cool and nocturnal*, *clear hierarchy*, *no clutter*. Desktop ergonomics pair a familiar music-player workspace (`Your Library` left rail, top navigation & search bar, central editorial shelves, collapsible right rail, and bottom playback bar) with Midnight's cool nocturnal palette.
 

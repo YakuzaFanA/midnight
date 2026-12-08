@@ -180,7 +180,7 @@ def start_local_server():
     if not found:
         return False
     _name, python, script = found
-    stamp = os.path.join(tempfile.gettempdir(), 'aimp_midnight_voice_started')
+    stamp = os.path.join(tempfile.gettempdir(), 'midnight_voice_started')
     try:
         if time.time() - os.path.getmtime(stamp) < 240:
             return False
