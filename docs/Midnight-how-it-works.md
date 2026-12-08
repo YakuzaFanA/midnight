@@ -1,85 +1,99 @@
-# Midnight: how it works
+# How Midnight works
 
-## Built with
-- The Windows app uses C++, Win32 and GDI+ for the interface, and BASS for audio.
-- The Python engine stores the library and play history in a local SQLite file.
-- Recommendations use scoring rules that run on your PC.
+This is the plain version of what's going on under the hood. Everything here runs on your PC. Nothing gets sent anywhere unless you turn on online lookups.
 
-## What it learns from
-The engine ignores plays under 2 seconds. For the rest, the base points depend on how long you listened.
+## What it's built with
+
+- The Windows app is C++ with Win32 and GDI+ for the screen, and BASS for the audio.
+- A Python engine keeps your library and play history in a local SQLite file.
+- The recommendations are just scoring rules that run on your computer. There's no model deciding what you hear.
+
+## How it learns what you like
+
+It ignores plays under 2 seconds. For everything else, how long you listened sets the points:
 
 | What you did | Points |
 |---|---|
 | Skipped before 10 seconds | -1.0 |
-| Skipped at 10 seconds or later, before 30 seconds | -0.5 |
-| Played at least 30 seconds and under 80% | +0.4 |
+| Skipped at 10 seconds or later, but before 30 seconds | -0.5 |
+| Played at least 30 seconds, but under 80% | +0.4 |
 | Played at least 30 seconds and at least 80%, or finished a song shorter than 30 seconds | +1.0 |
 
-- Plays with unknown or zero duration score 0. For a song shorter than 30 seconds, a skip means stopping before the end.
-- A skip counts a quarter when it starts within 40 seconds of the next or previous play and both plays last under 30 seconds.
-- Play weight halves every 15 days. The first 24 hours also get a boost that starts at 50% and drops to zero.
-- A full listen gets 50% extra weight if the previous full listen of the same song was within 7 days. A full listen is a play worth +1.0 in the table.
-- A song that caught your eye gets 50% extra weight if it scores positive points and starts within 40 seconds of the last browsing play. Midnight uses playback timing to spot this.
+A few extra rules:
+
+- If a play has no duration (unknown or zero), it scores 0. For songs under 30 seconds, a skip means you stopped before the end.
+- If you skip a song within 40 seconds of the next or previous play, and both plays were under 30 seconds, the skip only counts a quarter. That's usually you flipping through songs, not saying you hate one.
+- Plays fade over time. The weight of a play halves every 15 days. The first 24 hours get a boost that starts at 50% and drops to zero.
+- If you fully listen to a song and your last full listen of it was within 7 days, it gets 50% extra weight. A full listen is a +1.0 play from the table.
+- If a song caught your eye while you were browsing, it gets 50% extra weight, as long as it scored positive and started within 40 seconds of your last browsing play. Midnight can tell from the playback timing.
 
 ## Likes
-- A heart counts as a 5-star rating, worth 8 points. Hearts synced from a phone count too. Unliking clears the rating.
-- Play points run from -5 to +5 at most. The positive cap halves every 15 days since the last play, so old favorites lose their play boost. Hearts keep their rating points.
-- If the last 3 counted plays were skips and the latest was within 14 days, the song keeps only 20% of its positive affinity. Browsing skips between different songs are left out of the streak.
 
-## Song score
-- Midnight maps song points to a range of -1 to 1, then uses weighted averages for artists and genres.
-- An artist with a positive average can get a depth bonus from recent listening across their songs. Copies of the same song count once for depth.
-- The base score is 60% song affinity, 25% artist affinity and 15% genre affinity.
-- A heart adds 0.25 outside a skip cooldown. Songs with no play or rating score add 0.1. A song can get up to 0.08 for matching moods you play at that hour.
-- Midnight adds a little randomness when picking songs. With fewer than 20 plays, genre and tempo also help guide the picks.
+- A heart counts like a 5-star rating, which is worth 8 points. Hearts you sync from your phone count too, and unliking clears the rating.
+- Play points can go from -5 to +5. The positive cap halves every 15 days since you last played the song, so old favorites slowly lose their play boost. Hearts keep their rating points.
+- If your last 3 counted plays of a song were skips, and the latest was within 14 days, the song keeps only 20% of its positive score. Skips while you're browsing between different songs don't count toward that streak.
+
+## How a song gets scored
+
+- Midnight turns the song's points into a number from -1 to 1, then uses weighted averages for the artist and the genre.
+- An artist you like can get a depth bonus from recent listening across their songs. Copies of the same song only count once.
+- The base score is 60% the song, 25% the artist and 15% the genre.
+- A heart adds 0.25 (unless the song is in a skip cooldown). Songs with no play or rating score add 0.1. A song can get up to 0.08 for matching moods you tend to play at that hour.
+- It adds a little randomness when picking. With fewer than 20 plays, genre and tempo also help guide the picks.
 
 ## Moods (13)
-- A saved mood takes priority. The usual match adds 0.6 for genre and 0.4 for a tempo in range. A song needs 0.6 to qualify, and a known tempo outside the range usually rules it out.
-- Heartbreak can use lyrics, saved song facts or title clues and can override tempo. Love Songs and Romance use lyric or song-fact clues too. Love Songs allows a slightly faster tempo when it finds a love theme.
-- Energetic can include fast songs without a matching genre. Acoustic versions are ruled out of Energetic and Workout.
 
-## Made lists
-- **Mood mixes** have up to 40 songs. They aim for 40% favorites and 20% exploration. They can relax the 3-song artist cap when few artists fit.
-- **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. Midnight rebuilds the lists when the date changes.
-- **On Repeat** ranks positive plays from the last 30 days, with full listens worth more than partial ones.
-- **Repeat Rewind** ranks songs you played repeatedly more than 30 days ago and leaves out On Repeat songs.
-- **Discover** starts with unplayed songs by artists or in genres you like. If it needs more, it can add songs you played once more than 30 days ago in genres you like.
-- **DJ** picks up to 30 songs and aims for 40% favorites, 30% suited to the time of day and 30% discovery.
+- A mood you saved yourself always wins. Otherwise a song gets 0.6 for matching the genre and 0.4 for a tempo in range, and it needs 0.6 to qualify. If the tempo is known and outside the range, that usually rules the song out.
+- Heartbreak can use the lyrics, saved song facts or title clues, and it can override tempo. Love Songs and Romance use lyric or song-fact clues too. Love Songs allows a slightly faster tempo when it finds a love theme.
+- Energetic can include fast songs that don't match a genre. Acoustic versions are kept out of Energetic and Workout.
+
+## The mixes it makes
+
+- **Mood mixes** hold up to 40 songs. They aim for 40% favorites and 20% exploring. If few artists fit, they can relax the 3-song artist limit.
+- **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. They get rebuilt when the date changes.
+- **On Repeat** ranks the positive plays from the last 30 days. Full listens count for more than partial ones.
+- **Repeat Rewind** ranks songs you played a lot more than 30 days ago, and leaves out anything already in On Repeat.
+- **Discover** starts with songs you haven't played by artists or genres you like. If it needs more, it adds songs you played once more than 30 days ago in genres you like.
+- **DJ** picks up to 30 songs: 40% favorites, 30% fitting the time of day and 30% discovery.
 
 ## Smart Shuffle
-Smart Shuffle adds a suggestion after every third playlist song while picks are available. It can put picks at the end of a playlist with fewer than three songs. It is off during DJ playback.
 
-A pick needs an artist, genre or mood in common with the playlist. It gets +100 for a heart, +40 for appearing in a list named or subtitled like On Repeat or Favorites, +12 for a shared artist, +8 per shared genre and +4 for a shared mood. It also gets +0.5 per list appearance, up to five appearances. Library and DJ lists do not count toward that last bonus.
+Smart Shuffle adds a suggestion after every third song in a playlist, as long as it has picks. In a playlist with fewer than three songs, it puts picks at the end. It's off while the DJ is playing.
 
-## Housekeeping
-- Midnight spreads artists out and tries to avoid big jumps in tempo and genre when ordering mixes.
-- Made lists pick one copy when tracks match as the same song. They prefer liked copies, then the most played, then FLAC.
-- Midnight uses folder names and tags to spot game rips, and file names and titles to spot vocal-remover stems. It leaves those tracks out of made lists.
+A pick needs an artist, genre or mood in common with the playlist. It gets +100 for a heart, +40 for showing up in a list named or subtitled like On Repeat or Favorites, +12 for a shared artist, +8 per shared genre and +4 for a shared mood. It also gets +0.5 for each list it appears in, up to five. Your library and DJ lists don't count toward that last bonus.
+
+## Little things it does
+
+- When it orders a mix, it spreads artists out and tries to avoid big jumps in tempo and genre.
+- If the same song shows up more than once, made lists pick one copy. They prefer the liked copy, then the most played one, then FLAC.
+- It uses folder names and tags to spot game rips, and file names and titles to spot vocal-remover stems. Those tracks stay out of made lists.
 
 ## Mini-player
 
-Use **Open Mini-Player** in the playback bar, the arrows icon next to the volume slider. It hides the main window and opens a small window that stays on top. It shows the cover and song info, with play, pause, skip and seek controls. Use the restore button to get the main window back.
+The arrows icon in the playback bar, next to the volume slider, is **Open Mini-Player**. It hides the main window and opens a small one that stays on top, with the cover, the song info, and play, pause, skip and seek. The restore button brings the main window back.
 
 ## Exclusive mode
 
-**Exclusive mode (bit-perfect)** is off by default. Turn it on in Settings to use WASAPI exclusive output. With a supported stereo format, playback is bit-perfect at 100% volume. Crossfade, volume levelling and EQ pause while exclusive output is active. If the device refuses the format, Midnight plays the song through shared output. Some devices only take one rate, so for example a USB audio device that only offers 48 kHz can't play 44.1 kHz songs in exclusive mode.
+**Exclusive mode (bit-perfect)** is off by default. Turn it on in Settings to use WASAPI exclusive output. With a supported stereo format, playback is bit-perfect at 100% volume. Crossfade, volume levelling and the EQ pause while it's on. If your device refuses the format, Midnight just plays that song through shared output.
+
+Some devices only take one rate. For example, my USB audio device only offers 48 kHz, so it can't play 44.1 kHz songs in exclusive mode.
 
 ## Folder covers
 
-If the songs in a folder all have the same album tag, Midnight can use `cover.jpg`, `cover.png`, `folder.jpg` or `folder.png`. Art embedded in a song takes priority. With Online lookups on, Midnight can look for missing covers on the web.
+If every song in a folder has the same album tag, Midnight can use `cover.jpg`, `cover.png`, `folder.jpg` or `folder.png` as the cover. Art embedded in a song wins over that. With Online lookups on, it can also look up missing covers on the web.
 
 ## Phone sync
 
-Click **Sync phone** on Home and put the PC and phone on the same local network. In Midnight on your phone, open **Settings**, then **Phone sync**, and enter the code from the PC the first time. After pairing, tap **Sync** on the phone while the PC is ready. Sync can transfer music files, playlists, hearts and play history.
+Click **Sync phone** on Home and put your PC and phone on the same local network. On the phone, open Midnight, then **Settings**, then **Phone sync**, and type in the code from the PC the first time. After that, tap **Sync** on the phone while the PC is ready. It can move music files, playlists, hearts and play history.
 
 ## Visualizer
 
-Open **Visualizer** from the menu. The page shows pictures and bars that move with the music. **Visualizer sync** adjusts the timing, and the **Visualizer** switch in Settings turns it off.
+Open **Visualizer** from the menu. It shows pictures and bars that move with the music. **Visualizer sync** adjusts the timing so it lines up, and the **Visualizer** switch in Settings turns it off. You can open a playlist or search while it's running, and it shows in the Your Library panel on the left without closing the visualizer.
 
 ## Lyrics
 
-Click the microphone icon by the playback controls to open full-screen lyrics. Click it again or press Esc to go back. A matching `.lrc` or `.txt` file beside the song takes priority. Midnight can also find lyrics in song tags or look them up on LRCLIB when Online lookups is on. Timed lyrics follow playback. Plain lyrics scroll by hand.
+Click the microphone icon next to the playback controls for full-screen lyrics. Click it again or press Esc to go back. A `.lrc` or `.txt` file next to the song comes first. Otherwise Midnight can find lyrics in the song's tags, or look them up on LRCLIB when Online lookups is on. Timed lyrics follow the song, and plain ones you scroll yourself.
 
 ## DJ voice
 
-The DJ introduces the opening song, then speaks every two or three songs in its set. It picks lines from a local bank by default and can use listening history and song facts. A separate local voice setup records the lines ahead of playback. The DJ skips an intro if its audio is missing. The installer and portable download leave the DJ off on first run and omit the local voice setup.
+The DJ introduces the first song, then talks every two or three songs in its set. By default it picks lines from a local bank, and it can use your listening history and song facts. A separate local voice setup records the lines before playback. If a line's audio is missing, the DJ just skips that intro. The installer and the portable download leave the DJ off on first run, and they don't include the local voice setup.
