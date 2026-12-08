@@ -1887,14 +1887,14 @@ int main(int argc, char** argv)
             auto scriptOnly = [](const std::wstring& p) { return p.find(L"_server.py") != std::wstring::npos; };
             auto sesameOnly = [](const std::wstring& p) { return p.find(L"sesame") != std::wstring::npos || p.find(L".venv-csm") != std::wstring::npos; };
             auto noVoxcpm = [](const std::wstring& p) { return p.find(L"voxcpm") == std::wstring::npos; };
-            std::wstring cmd = VoiceServerCommand(L"C:\\Users\\Me\\aimp\\engine", both);
-            CHECK(cmd == L"\"C:\\Users\\Me\\aimp\\engine\\..\\tts-local\\.venv-voxcpm\\Scripts\\python.exe\" \"C:\\Users\\Me\\aimp\\engine\\voxcpm_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\aimp\\engine", noVoxcpm) ==
-                  L"\"C:\\Users\\Me\\aimp\\engine\\..\\tts-local\\.venv-cb\\Scripts\\python.exe\" \"C:\\Users\\Me\\aimp\\engine\\turbo_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\aimp\\engine", sesameOnly) ==
-                  L"\"C:\\Users\\Me\\aimp\\engine\\..\\tts-local\\.venv-csm\\Scripts\\python.exe\" \"C:\\Users\\Me\\aimp\\engine\\sesame_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\aimp\\engine", none).empty());
-            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\aimp\\engine", scriptOnly).empty());
+            std::wstring cmd = VoiceServerCommand(L"C:\\App\\engine", both);
+            CHECK(cmd == L"\"C:\\App\\engine\\..\\tts-local\\.venv-voxcpm\\Scripts\\python.exe\" \"C:\\App\\engine\\voxcpm_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\App\\engine", noVoxcpm) ==
+                  L"\"C:\\App\\engine\\..\\tts-local\\.venv-cb\\Scripts\\python.exe\" \"C:\\App\\engine\\turbo_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\App\\engine", sesameOnly) ==
+                  L"\"C:\\App\\engine\\..\\tts-local\\.venv-csm\\Scripts\\python.exe\" \"C:\\App\\engine\\sesame_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\App\\engine", none).empty());
+            CHECK(VoiceServerCommand(L"C:\\App\\engine", scriptOnly).empty());
             CHECK(VoiceServerCommand(L"", both).empty());
         }
 
