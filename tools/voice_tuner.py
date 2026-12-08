@@ -1,6 +1,6 @@
 """Live tuner for the DJ voice. Move a slider, press Speak (or turn on Auto), and hear the result.
 
-Run:  python tools/voice_tuner.py   (or double-click Voice tuner.bat)
+Run:  python tools/voice_tuner.py
 Sliders are saved to voice.json in the data folder, so the DJ uses them straight away."""
 import os
 import sys

@@ -7,15 +7,15 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 | Folder | What is in it |
 |---|---|
 | `app/` | The standalone Windows app: window, audio, playlist and player state |
-| `plugin/` | The screen (`ui_view.*`), the glue to the player (`ui_aimp.*`), file reading and saving (`ui_files.cpp`), Discord status |
+| `plugin/` | The screen (`ui_view.*`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
 | `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
-| `tools/`, `theme-picker/`, `skin/` | Voice tuning tools, a theme picker page, an old AIMP skin |
+| `tools/`, `theme-picker/` | Voice tuning tools, a theme picker page |
 | `vendor/` | Third-party libraries (BASS audio, the AIMP SDK headers). Never edited in place |
 
 ## The desktop app
 
-**It was written for AIMP first.** Midnight began as an AIMP plugin. When it became its own app, the plugin code was kept, and `app/player.*` now supplies the same interfaces AIMP used to (player, playlists, queue). So `plugin/ui_aimp.cpp` runs unchanged, with or without AIMP.
+**It was written for AIMP first.** Midnight began as an AIMP plugin. When it became its own app, the plugin code was kept, and `app/player.*` now supplies the same interfaces AIMP used to (player, playlists, queue). So `plugin/ui_host.cpp` runs unchanged, with or without AIMP.
 
 **Window** (`app/main.cpp`): one window with one canvas that fills it. It also handles start with Windows, single-instance (a second launch finds the first window), and the media keys (`media_controls.cpp`).
 
@@ -32,7 +32,7 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 - The font is Figtree, loaded from `app/fonts`.
 - On the Visualizer page, a playlist or search opens inside the Your Library panel (with an X to close it) instead of leaving the page.
 
-**Glue** (`plugin/ui_aimp.cpp`): turns clicks into actions (play, queue, save), starts the Python engine as hidden background processes, reads the data files, and paints the visualizer picture straight to the window from a timer.
+**Glue** (`plugin/ui_host.cpp`): turns clicks into actions (play, queue, save), starts the Python engine as hidden background processes, reads the data files, and paints the visualizer picture straight to the window from a timer.
 
 **Files** (`plugin/ui_files.cpp`): playlists, likes, music folders and lyric offsets. New files are written next to the old one and swapped in, so a power cut leaves one whole copy.
 
