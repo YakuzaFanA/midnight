@@ -45,6 +45,10 @@ See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scori
 
 You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. Tests: `plugin\build.bat` (UI), `app\test_player.bat`, and `python -m unittest` in `engine/`.
 
+## License
+
+Midnight's own code is under the [MIT license](LICENSE). The parts made by other people (BASS, FFmpeg, Python, Phosphor Icons, Figtree) keep their own licenses, listed in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt). BASS is not in this repo and is free only for non-commercial use.
+
 ## Credits
 
 BASS and BASS WASAPI (un4seen, free for non-commercial use), FFmpeg, Python, Phosphor Icons, and the Figtree font (SIL Open Font License). Full list in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).
