@@ -74,9 +74,9 @@ The arrows icon in the playback bar, next to the volume slider, is **Open Mini-P
 
 ## Exclusive mode
 
-**Exclusive mode (bit-perfect)** is off by default. Turn it on in Settings to use WASAPI exclusive output. With a supported stereo format, playback is bit-perfect at 100% volume. Crossfade, volume levelling and the EQ pause while it's on. If your device refuses the format, Midnight just plays that song through shared output.
+**Exclusive mode** is off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
 
-Some devices only take one rate. For example, my USB audio device only offers 48 kHz, so it can't play 44.1 kHz songs in exclusive mode.
+Some devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
 
 ## Folder covers
 

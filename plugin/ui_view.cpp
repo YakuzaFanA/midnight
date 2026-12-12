@@ -87,6 +87,18 @@ const IconOutline kPauseCircleFill{
     {{160, 160}, {158, 166}, {152, 168}, {146, 166}, {144, 160}, {144, 96}, {146, 90}, {152, 88},
      {158, 90}, {160, 96}},
 };
+const IconOutline kWarningFill{
+    {{237, 188}, {149, 36}, {145, 31}, {139, 26}, {132, 24}, {124, 24}, {117, 26}, {111, 31},
+     {107, 36}, {19, 188}, {17, 194}, {16, 200}, {17, 206}, {19, 212}, {23, 217}, {28, 221},
+     {34, 223}, {41, 224}, {215, 224}, {222, 223}, {228, 221}, {233, 217}, {237, 212}, {239, 206},
+     {240, 200}, {239, 194}},
+    {{120, 104}, {120, 102}, {121, 100}, {123, 98}, {125, 97}, {127, 96}, {129, 96}, {131, 97},
+     {133, 98}, {135, 100}, {136, 102}, {136, 104}, {136, 144}, {136, 146}, {135, 148}, {133, 150},
+     {131, 151}, {129, 152}, {127, 152}, {125, 151}, {123, 150}, {121, 148}, {120, 146}, {120, 144}},
+    {{128, 192}, {125, 191}, {121, 190}, {119, 188}, {117, 185}, {116, 181}, {116, 178}, {117, 174},
+     {120, 172}, {122, 169}, {126, 168}, {129, 168}, {133, 169}, {136, 171}, {138, 173}, {139, 177},
+     {140, 180}, {140, 183}, {138, 186}, {136, 188}, {134, 190}, {131, 192}},
+};
 
 const int kPad = 24;
 const int kGap = 8;
@@ -7585,7 +7597,7 @@ struct Painter {
     }
 
     RECT SettingToggleRow(const wchar_t* title, const wchar_t* subtitle, bool on, bool enabled, View::Nav nav, Action action,
-                          float panelW)
+                          float panelW, bool warning = false)
     {
         RECT row = Rc((float)x0, (float)y, panelW, 60.0f);
         RectF rf = F(row);
@@ -7594,8 +7606,14 @@ struct Painter {
         Rgb titleCol = enabled ? t.text : Mix(t.surface2, t.subtext, 0.55);
         Text(title, 14.0f, true, titleCol, RectF(rf.X + 16.0f, rf.Y + 10.0f, panelW - 84.0f, 20.0f), StringAlignmentNear,
              StringAlignmentCenter);
-        Text(subtitle, 13.0f, false, t.subtext, RectF(rf.X + 16.0f, rf.Y + 32.0f, panelW - 84.0f, 18.0f), StringAlignmentNear,
-             StringAlignmentCenter);
+        float subtitleX = 16.0f;
+        if (warning) {  // the danger sign sits in front of the line, in the accent colour
+            RECT sign = Rc(rf.X + 16.0f, rf.Y + 32.0f, 16.0f, 18.0f);
+            PhosphorIcon(sign, 16.0f, t.accent, kWarningFill);
+            subtitleX += 22.0f;
+        }
+        Text(subtitle, 13.0f, false, t.subtext, RectF(rf.X + subtitleX, rf.Y + 32.0f, panelW - 68.0f - subtitleX, 18.0f),
+             StringAlignmentNear, StringAlignmentCenter);
 
         float sw = 40.0f, sh = 22.0f;
         float sx = rf.GetRight() - 16.0f - sw;
@@ -7686,13 +7704,14 @@ struct Painter {
         SettingsSectionLabel(L"Playback");
         const bool effects = !v.settings_.exclusiveActive;
         if (v.settings_.ownPlayer) {
+            const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
             const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
-                v.settings_.exclusiveActive ? L"Bit-perfect at 100% volume; other apps cannot use this output" :
-                v.settings_.exclusive && v.now_.state == 2 ? L"Using shared output for this song; the device won't take its format" :
-                L"Other apps go silent on this output; EQ, levelling and crossfade pause";
+                exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
+                L"You will not be able to hear anything else with this on";
             v.setting_exclusive_rect_ = SettingToggleRow(
-                L"Exclusive mode (bit-perfect)", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
-                View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW);
+                L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
+                View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
+                v.settings_.exclusiveAvailable && !exclusiveFallback);
         }
         v.setting_crossfade_rect_ = SettingToggleRow(
             L"Crossfade", effects ? L"Blend tracks smoothly when switching songs" : L"Paused in exclusive mode",
@@ -7713,8 +7732,8 @@ struct Painter {
             if (effects)
                 AddHit(bar, true, View::Nav::DragSetting, drag, true);
             y += 56;
-            SettingToggleRow(L"Even out volume",
-                             effects ? L"Play quiet and loud songs at about the same volume" : L"Paused in exclusive mode",
+            SettingToggleRow(L"Normalize volume",
+                             effects ? L"Makes sure all songs play at the same volume" : L"Paused in exclusive mode",
                              v.settings_.levelling, effects,
                              View::Nav::ToggleLevelling, {Action::ChangeSound}, panelW);
         }

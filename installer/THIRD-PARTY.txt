@@ -4,7 +4,7 @@ BASS - plays the sound
   https://www.un4seen.com
   Free if you don't sell your software.
 
-BASS WASAPI - bit-perfect output, https://www.un4seen.com, free if you don't sell your software.
+BASS WASAPI - exclusive output, https://www.un4seen.com, free if you don't sell your software.
 
 FFmpeg - reads covers and song tempo
   https://ffmpeg.org

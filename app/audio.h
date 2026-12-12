@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+DWORD PickExclusiveRate(DWORD nativeRate, const std::vector<DWORD>& acceptedRates);
+
 // Plays songs through BASS. Every method is called on the UI thread; BASS's own threads only post messages to it.
 enum class AudioEvent {
     NeedNext = 1,  // the song is about to end: call SetNext now (posted once per song, 15 s before its end or fade)

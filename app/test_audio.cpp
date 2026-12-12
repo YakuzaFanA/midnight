@@ -131,7 +131,10 @@ struct WasapiStub {
     bool missingExport = false, busy = false, wrongRate = false, startFails = false;
     bool open = false, pullOnFree = false, dataLost = false;
     int inits = 0, starts = 0, frees = 0, unloads = 0, fftReads = 0;
+    int formatChecks = 0;
+    std::vector<DWORD> initRates;
     DWORD rate = 0;
+    std::vector<DWORD> rates;
     WASAPIPROC* fill = nullptr;
     WASAPINOTIFYPROC* notify = nullptr;
     void* user = nullptr;
@@ -156,10 +159,22 @@ BOOL WINAPI StubInit(int device, DWORD rate, DWORD chans, DWORD flags, float, fl
     CHECK((flags & (BASS_WASAPI_EXCLUSIVE | BASS_WASAPI_BUFFER)) == (BASS_WASAPI_EXCLUSIVE | BASS_WASAPI_BUFFER));
     CHECK(!(flags & (BASS_WASAPI_AUTOFORMAT | BASS_WASAPI_DITHER)));
     ++stub.inits;
+    stub.initRates.push_back(rate);
     stub.rate = rate;
     stub.fill = fill;
     stub.user = user;
-    return stub.open = !stub.busy;
+    return stub.open = !stub.busy && (stub.rates.empty() ||
+        std::find(stub.rates.begin(), stub.rates.end(), rate) != stub.rates.end());
+}
+
+DWORD WINAPI StubCheckFormat(DWORD, DWORD rate, DWORD chans, DWORD flags)
+{
+    CHECK(chans == 2 && flags == BASS_WASAPI_EXCLUSIVE);
+    auto& stub = *wasapiStub;
+    ++stub.formatChecks;
+    const bool supported = stub.rates.empty() ? !stub.busy :
+        std::find(stub.rates.begin(), stub.rates.end(), rate) != stub.rates.end();
+    return supported ? BASS_WASAPI_FORMAT_16BIT : (DWORD)-1;
 }
 
 BOOL WINAPI StubFree()
@@ -500,6 +515,7 @@ FARPROC WasapiProc(HMODULE, const char* name)
     STUB(GetDevice)
     STUB(GetDeviceInfo)
     STUB(SetNotify)
+    STUB(CheckFormat)
 #undef STUB
     return nullptr;
 }
@@ -626,6 +642,130 @@ static void TestExclusive(MessageWindow& win, const std::wstring& song, const st
     wasapiStub = nullptr;
 }
 
+static void TestExclusiveRates()
+{
+    CHECK(PickExclusiveRate(44100, {48000}) == 48000);
+    CHECK(PickExclusiveRate(44100, {48000, 88200}) == 88200);
+    CHECK(PickExclusiveRate(44100, {}) == 0);
+    CHECK(PickExclusiveRate(44100, {88200, 48000, 44100}) == 44100);
+    CHECK(PickExclusiveRate(48000, {176400, 96000}) == 96000);
+    CHECK(PickExclusiveRate(44100, {192000, 96000}) == 96000);
+    CHECK(PickExclusiveRate(96000, {44100}) == 44100);
+}
+
+static void TestExclusiveResampling(MessageWindow& win, const std::wstring& song, const std::wstring& otherRate)
+{
+    WasapiStub stub;
+    stub.rates = {48000};
+    wasapiStub = &stub;
+    Audio audio;
+    CHECK(audio.Open(win.hwnd, kAudioMsg, L"", true));
+    audio.SetExclusive(true);
+    audio.SetCrossfade(1);
+    audio.SetLevelling(true);
+    std::array<float, Audio::kBands> boost{};
+    boost[5] = 12;
+    audio.SetEqualizer(true, boost);
+    CHECK(audio.Play(song) && audio.ExclusiveActive() && stub.rate == 48000);
+    if (audio.ExclusiveActive()) {
+        CHECK(std::abs(audio.Duration() - 0.8) < 0.00001);
+        stub.Pull(38400);
+        CHECK(std::abs(audio.Position() - 0.8) < 0.00001);
+        CHECK(std::abs(stub.samples[38399 * 2]) > 0.01f);
+        CHECK(std::abs(RmsOfTail(stub.samples, 0) - 0.5 / std::sqrt(2.0)) < 0.001);
+        stub.Pull(64);
+        CHECK(PeakOfTail(stub.samples, 0) == 0);
+
+        CHECK(audio.SetPosition(0.2) && audio.ExclusiveActive());
+        CHECK(std::abs(audio.Position() - 0.2) < 0.00001);
+        stub.Pull(4800);
+        CHECK(std::abs(audio.Position() - 0.3) < 0.00001);
+        CHECK(audio.SetNext(song));
+        const LONG serial = audio.Serial();
+        const int attempts = stub.inits;
+        stub.Pull(28800);
+        CHECK(audio.Serial() == serial + 1 && stub.inits == attempts && audio.ExclusiveActive());
+        CHECK(std::abs(audio.Position() - 0.1) < 0.00001);
+        CHECK(audio.SetNext(otherRate));
+        stub.Pull(38400);
+        CHECK(audio.Serial() == serial + 2 && stub.inits == attempts && audio.ExclusiveActive());
+        CHECK(std::abs(audio.Position() - 0.1) < 0.00001);
+        CHECK(audio.SetNext(song));
+        stub.Pull(48000);
+        CHECK(audio.Serial() == serial + 3 && stub.inits == attempts && audio.ExclusiveActive());
+        CHECK(std::abs(audio.Position() - 0.1) < 0.00001);
+        audio.SetExclusive(false);
+        CHECK(audio.Playing() && !audio.ExclusiveActive() && audio.Position() >= 0.099);
+    }
+    audio.Close();
+    win.ClearEvents();
+    wasapiStub = nullptr;
+}
+
+static void TestExclusiveCachedSeek(MessageWindow& win, const std::wstring& song, const std::wstring& otherRate)
+{
+    WasapiStub stub;
+    stub.rates = {48000, 96000};
+    wasapiStub = &stub;
+    Audio audio;
+    CHECK(audio.Open(win.hwnd, kAudioMsg, L"", true));
+    audio.SetExclusive(true);
+    CHECK(audio.Play(song) && audio.ExclusiveActive() && stub.rate == 48000);
+    CHECK(audio.SetPosition(0.2) && audio.ExclusiveActive());
+    CHECK(audio.SetNext(song));
+    stub.initRates.clear();
+    stub.formatChecks = 0;
+    CHECK(audio.SetPosition(0.3) && audio.ExclusiveActive());
+    CHECK(stub.initRates == std::vector<DWORD>{48000});
+    CHECK(stub.formatChecks == 0);
+    CHECK(audio.SetNext(L""));
+
+    stub.rates = {96000};
+    stub.initRates.clear();
+    stub.formatChecks = 0;
+    CHECK(audio.SetPosition(0.4) && audio.ExclusiveActive());
+    CHECK((stub.initRates == std::vector<DWORD>{48000, 44100, 96000}));
+    CHECK(stub.formatChecks == 7);
+    CHECK(std::abs(audio.Position() - 0.4) < 0.00001);
+    stub.Pull(9600);
+    CHECK(std::abs(audio.Position() - 0.5) < 0.00001);
+    CHECK(PeakOfTail(stub.samples, 0) > 0.49);
+    stub.initRates.clear();
+    stub.formatChecks = 0;
+    CHECK(audio.SetPosition(0.2) && audio.ExclusiveActive());
+    CHECK(stub.initRates == std::vector<DWORD>{96000});
+    CHECK(stub.formatChecks == 0);
+
+    stub.rates = {48000, 96000};
+    stub.initRates.clear();
+    CHECK(audio.Play(otherRate) && audio.ExclusiveActive());
+    CHECK(stub.initRates == std::vector<DWORD>{48000});
+    stub.initRates.clear();
+    CHECK(audio.Play(song) && audio.ExclusiveActive());
+    CHECK(stub.initRates == std::vector<DWORD>{96000});
+    CHECK(stub.formatChecks == 0);
+
+    audio.Pause();
+    stub.notify(BASS_WASAPI_NOTIFY_DEFOUTPUT, 4, stub.notifyUser);
+    stub.initRates.clear();
+    stub.formatChecks = 0;
+    audio.Resume();
+    CHECK(audio.ExclusiveActive());
+    CHECK((stub.initRates == std::vector<DWORD>{44100, 48000}));
+    CHECK(stub.formatChecks == 7);
+
+    audio.SetExclusive(false);
+    stub.initRates.clear();
+    stub.formatChecks = 0;
+    audio.SetExclusive(true);
+    CHECK(audio.ExclusiveActive());
+    CHECK((stub.initRates == std::vector<DWORD>{44100, 48000}));
+    CHECK(stub.formatChecks == 7);
+    audio.Close();
+    win.ClearEvents();
+    wasapiStub = nullptr;
+}
+
 int wmain()
 {
     TempDir tmp;
@@ -663,6 +803,9 @@ int wmain()
     CHECK(WriteSineFlac44100Stereo(flacShort, 6, 660.0, 0.5));  // ~0.557s
     CHECK(WriteBytes(corruptFile, {'N', 'O', 'T', '_', 'A', 'U', 'D', 'I', 'O', 0, 1, 2, 3, 4}));
     TestExclusive(win, wavA, wav48);
+    TestExclusiveRates();
+    TestExclusiveResampling(win, wavA, wav48);
+    TestExclusiveCachedSeek(win, wavA, wav48);
 
     // Exclusive mode can leave BASS output stopped; playing must start it again
     {

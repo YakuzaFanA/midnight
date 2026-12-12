@@ -14,8 +14,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
+#include <utility>
 
 #ifdef MIDNIGHT_AUDIO_TEST
 HMODULE LoadWasapi(bool silent);
@@ -23,9 +25,29 @@ FARPROC WasapiProc(HMODULE module, const char* name);
 void UnloadWasapi(HMODULE module);
 #endif
 
+DWORD PickExclusiveRate(DWORD nativeRate, const std::vector<DWORD>& acceptedRates)
+{
+    DWORD best = 0;
+    std::pair<int, DWORD> bestScore{5, 0};
+    const DWORD family = nativeRate % 44100 == 0 ? 44100 : nativeRate % 48000 == 0 ? 48000 : 0;
+    for (DWORD rate : acceptedRates) {
+        if (rate == nativeRate)
+            return rate;
+        const bool above = rate > nativeRate;
+        const bool sameFamily = family && rate % family == 0;
+        const int priority = sameFamily ? (above ? 0 : 1) : rate == 48000 ? 2 : above ? 3 : 4;
+        const auto score = std::make_pair(priority, above ? rate - nativeRate : nativeRate - rate);
+        if (score < bestScore) {
+            best = rate;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
 namespace {
 
-// One line per fallback, so "Using shared output" can be explained (%APPDATA%\Midnight\exclusive.log).
+// Exclusive output decisions go to %APPDATA%\Midnight\exclusive.log.
 void ExclusiveLog(const char* why, int code = 0)
 {
 #ifdef MIDNIGHT_AUDIO_TEST
@@ -96,7 +118,7 @@ struct Wasapi {
 #define DECLARE(name) decltype(&BASS_WASAPI_##name) name = nullptr;
     WASAPI_FUNCTIONS(DECLARE)
 #undef DECLARE
-    decltype(&BASS_WASAPI_CheckFormat) CheckFormat = nullptr;  // optional: only the fallback log uses it
+    decltype(&BASS_WASAPI_CheckFormat) CheckFormat = nullptr;  // optional: needed for rate fallback
 
     void Load(bool silent)
     {
@@ -122,6 +144,9 @@ struct Wasapi {
 // A song decoded to stereo at the output's rate
 struct Track {
     HSTREAM source = 0, mixer = 0;
+    HSTREAM resampler = 0;
+    DWORD resampledRate = 0;
+    float sharedSrc = 0;
     DWORD freq;
     BASS_CHANNELINFO format{};
     double length = 0, start = 0;
@@ -137,8 +162,8 @@ struct Track {
         source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT |
                                            BASS_STREAM_PRESCAN | BASS_ASYNCFILE | BASS_UNICODE);
         BASS_ChannelGetInfo(source, &format);
-        mixer = BASS_Mixer_StreamCreate(freq, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
-        if (BASS_Mixer_StreamAddChannel(mixer, source, BASS_MIXER_CHAN_NORAMPIN | BASS_MIXER_CHAN_DOWNMIX))
+        mixer = CreateMixer(freq);
+        if (ConnectMixer(mixer))
             length = std::max(0.0, BASS_ChannelBytes2Seconds(source, BASS_ChannelGetLength(source, BASS_POS_BYTE)));
         if (length > 0)
             measuring = std::thread([this, path] { Measure(path); });
@@ -148,8 +173,55 @@ struct Track {
         closing = true;
         if (measuring.joinable())
             measuring.join();
+        if (resampler)
+            BASS_StreamFree(resampler);
         BASS_StreamFree(mixer);
         BASS_StreamFree(source);
+    }
+    static HSTREAM CreateMixer(DWORD rate)
+    {
+        return BASS_Mixer_StreamCreate(rate, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
+    }
+    bool ConnectMixer(HSTREAM stream)
+    {
+        return BASS_Mixer_StreamAddChannel(stream, source, BASS_MIXER_CHAN_NORAMPIN | BASS_MIXER_CHAN_DOWNMIX) != FALSE;
+    }
+    bool Resample(DWORD rate, bool log = true)
+    {
+        HSTREAM stream = CreateMixer(rate);
+        if (!stream)
+            return false;
+        if (!BASS_ChannelGetAttribute(source, BASS_ATTRIB_SRC, &sharedSrc) ||
+            !BASS_ChannelSetAttribute(source, BASS_ATTRIB_SRC, 4)) {
+            BASS_StreamFree(stream);
+            return false;
+        }
+        BASS_Mixer_ChannelRemove(source);
+        if (!ConnectMixer(stream)) {
+            BASS_StreamFree(stream);
+            ConnectMixer(mixer);
+            BASS_ChannelSetAttribute(source, BASS_ATTRIB_SRC, sharedSrc);
+            return false;
+        }
+        resampler = stream;
+        resampledRate = rate;
+        if (log) {
+            char line[96];
+            std::snprintf(line, sizeof line, "resampling %lu Hz to %lu Hz for exclusive output",
+                          (unsigned long)format.freq, (unsigned long)rate);
+            ExclusiveLog(line);
+        }
+        return true;
+    }
+    void StopResampling()
+    {
+        if (!resampler)
+            return;
+        BASS_StreamFree(resampler);
+        resampler = 0;
+        resampledRate = 0;
+        BASS_ChannelSetAttribute(source, BASS_ATTRIB_SRC, sharedSrc);
+        ConnectMixer(mixer);
     }
     void Measure(const std::wstring& path)
     {
@@ -166,7 +238,7 @@ struct Track {
         BASS_Loudness_Stop(meter);
         BASS_StreamFree(copy);
     }
-    double Decoded(bool direct = false) const { return start + (double)frames / (direct ? format.freq : freq); }
+    double Decoded(DWORD rate) const { return start + (double)frames / rate; }
     bool CanTryExclusive() const { return format.freq && Fits(format.freq, BASS_WASAPI_FORMAT_FLOAT); }
     bool SameFormat(const Track& other) const
     {
@@ -194,11 +266,23 @@ struct Track {
         frames += got;
         return got;
     }
-    DWORD Read(float* out, DWORD count, bool level)
+    DWORD ReadMixer(float* out, DWORD count)
     {
-        DWORD got = BASS_ChannelGetData(mixer, out, count * kFrame);
+        if (resampler) {
+            // The sinc filter can produce a tail beyond the song's duration.
+            const QWORD total = (QWORD)std::llround((length - start) * resampledRate);
+            if (frames >= total)
+                return 0;
+            count = (DWORD)std::min<QWORD>(count, total - frames);
+        }
+        DWORD got = BASS_ChannelGetData(resampler ? resampler : mixer, out, count * kFrame);
         got = got == (DWORD)-1 ? 0 : got / kFrame;
         frames += got;
+        return got;
+    }
+    DWORD Read(float* out, DWORD count, bool level)
+    {
+        DWORD got = ReadMixer(out, count);
         double target = level ? levelled.load() : 1.0;
         if (gain == 0)
             gain = target;
@@ -214,7 +298,7 @@ struct Track {
         seconds = std::clamp(seconds, 0.0, length);
         if (!BASS_Mixer_ChannelSetPosition(source, BASS_ChannelSeconds2Bytes(source, seconds), BASS_POS_BYTE))
             return false;
-        BASS_ChannelSetPosition(mixer, 0, BASS_POS_BYTE);
+        BASS_ChannelSetPosition(resampler ? resampler : mixer, 0, BASS_POS_BYTE);
         start = seconds;
         frames = 0;
         return true;
@@ -275,8 +359,12 @@ struct Audio::Impl {
     std::atomic<LPARAM> activeSession{0};
     std::atomic<DWORD> exclusiveDevice{0};
     std::atomic<bool> followsDefault{false};
+    std::atomic<bool> defaultOutputChanged{false};
 
     // Everything above is shared with Fill, which runs on BASS's thread with the stream locked
+    int rateCacheDevice = -1;
+    std::map<DWORD, DWORD> exclusiveRates;
+
     struct Lock {
         HSTREAM out;
         explicit Lock(const Impl& impl) : out(impl.out) { BASS_ChannelLock(out, TRUE); }
@@ -313,16 +401,18 @@ struct Audio::Impl {
         paused = false;
     }
 
-    DWORD Fill(float* buffer, DWORD wanted, bool direct = false)
+    DWORD Fill(float* buffer, DWORD wanted, bool exclusiveOutput = false)
     {
         std::fill(buffer, buffer + wanted * 2, 0.0f);
         if (!current)
             return BASS_STREAMPROC_END;
-        double left = current->length - current->Decoded(direct);
+        const DWORD rate = exclusiveOutput ? output.freq : freq;
+        double left = current->length - current->Decoded(rate);
         // A different format gets a fresh exclusive attempt even after a track fell back to shared.
-        const bool reopen = next && (direct ? !next->Fits(output.freq, output.format) :
+        const bool reopen = next && (exclusiveOutput ?
+            next->resampledRate != rate && !next->Fits(rate, output.format) :
             exclusive && wasapi.module && next->CanTryExclusive() && !next->SameFormat(*current));
-        double fade = direct || reopen ? 0 : std::min(crossfade, current->length / 2);
+        double fade = exclusiveOutput || reopen ? 0 : std::min(crossfade, current->length / 2);
         if (!current->asked && left <= kNeedNextLead + fade) {
             current->asked = true;
             Post(AudioEvent::NeedNext);
@@ -335,8 +425,9 @@ struct Audio::Impl {
         DWORD done = 0;
         while (done < wanted) {
             float* samples = buffer + done * 2;
-            DWORD got = direct ? current->ReadDirect(samples, wanted - done)
-                               : current->Read(samples, wanted - done, level);
+            DWORD got = exclusiveOutput
+                ? (current->resampler ? current->ReadMixer(samples, wanted - done) : current->ReadDirect(samples, wanted - done))
+                : current->Read(samples, wanted - done, level);
             done += got;
             if (got)
                 continue;
@@ -355,8 +446,8 @@ struct Audio::Impl {
             if (faded >= fadeFrames)
                 leaving.reset();
         }
-        if (direct) {
-            const float step = 1000.0f / (output.freq * kVolumeSlideMs);
+        if (exclusiveOutput) {
+            const float step = 1000.0f / (rate * kVolumeSlideMs);
             for (DWORD i = 0; i < done; ++i) {
                 exclusiveGain += std::clamp(volume - exclusiveGain, -step, step);
                 buffer[i * 2] *= exclusiveGain;
@@ -374,7 +465,7 @@ struct Audio::Impl {
 
         // The end is told once the last of the song has been heard; a next song given before then still plays
         silent = done ? 0 : silent + wanted;
-        if (silent > (direct ? output.freq : freq) / 4) {
+        if (silent > rate / 4) {
             Post(AudioEvent::Ended);
             return BASS_STREAMPROC_END;
         }
@@ -400,6 +491,8 @@ struct Audio::Impl {
     static void CALLBACK ExclusiveNotify(DWORD notify, DWORD device, void* user)
     {
         auto& impl = *(Impl*)user;
+        if (notify == BASS_WASAPI_NOTIFY_DEFOUTPUT)
+            impl.defaultOutputChanged = true;
         LPARAM currentSession = impl.activeSession;
         if (!currentSession)
             return;
@@ -418,6 +511,49 @@ struct Audio::Impl {
             activeSession = 0;
             exclusiveReady = false;
             output = {};
+            current->StopResampling();
+            if (next)
+                next->StopResampling();
+        }
+    }
+
+    DWORD FindExclusiveRate(DWORD device, DWORD nativeRate, bool nativeFailed)
+    {
+        if (!wasapi.CheckFormat)
+            return 0;
+        if (!nativeFailed && wasapi.CheckFormat(device, nativeRate, 2, BASS_WASAPI_EXCLUSIVE) != (DWORD)-1)
+            return nativeRate;
+        std::vector<DWORD> accepted;
+        char line[96];
+        if (nativeFailed) {
+            std::snprintf(line, sizeof line, "  wanted %lu Hz stereo", (unsigned long)nativeRate);
+            ExclusiveLog(line);
+        }
+        for (DWORD rate : {44100u, 48000u, 88200u, 96000u, 176400u, 192000u, 352800u}) {
+            if (!nativeFailed && rate == nativeRate)
+                continue;
+            DWORD format = wasapi.CheckFormat(device, rate, 2, BASS_WASAPI_EXCLUSIVE);
+            if (nativeFailed) {
+                std::snprintf(line, sizeof line, "  device takes %lu Hz stereo exclusively: format %d",
+                              (unsigned long)rate, (int)format);
+                ExclusiveLog(line);
+            }
+            if (rate != nativeRate && (format != (DWORD)-1 || (!nativeFailed && rate == output.freq)))
+                accepted.push_back(rate);
+        }
+        return PickExclusiveRate(nativeRate, accepted);
+    }
+
+    void PrepareExclusiveNext(Track& track)
+    {
+        if (track.format.freq == output.freq || !track.CanTryExclusive())
+            return;
+        const auto cached = exclusiveRates.find(track.format.freq);
+        if (cached != exclusiveRates.end()) {
+            if (cached->second == output.freq)
+                track.Resample(output.freq, false);
+        } else if (FindExclusiveRate(exclusiveDevice, track.format.freq, false) == output.freq) {
+            track.Resample(output.freq);
         }
     }
 
@@ -445,23 +581,56 @@ struct Audio::Impl {
         }
         if (!notifying)
             notifying = wasapi.SetNotify(ExclusiveNotify, this) != FALSE;
-        if (!notifying || !wasapi.Init(device, current->format.freq, 2, BASS_WASAPI_EXCLUSIVE | BASS_WASAPI_BUFFER,
-                                      0.10f, 0, ExclusiveFill, this)) {
-            ExclusiveLog(notifying ? "BASS_WASAPI_Init failed" : "SetNotify failed", BASS_ErrorGetCode());
-            if (notifying && wasapi.CheckFormat) {
-                char line[96];
-                std::snprintf(line, sizeof line, "  wanted %lu Hz stereo", (unsigned long)current->format.freq);
-                ExclusiveLog(line);
-                for (DWORD freq : {44100u, 48000u, 96000u}) {
-                    // the best sample format the device takes exclusively at this rate, or -1 for none
-                    std::snprintf(line, sizeof line, "  device takes %lu Hz stereo exclusively: format %d", (unsigned long)freq,
-                                  (int)wasapi.CheckFormat((DWORD)device, freq, 2, BASS_WASAPI_EXCLUSIVE));
-                    ExclusiveLog(line);
-                }
-            }
+        if (!notifying) {
+            ExclusiveLog("SetNotify failed", BASS_ErrorGetCode());
             return false;
         }
-        if (!wasapi.GetInfo(&output) || output.chans != 2 || !current->Fits(output.freq, output.format) ||
+        auto init = [&](DWORD rate) {
+            return wasapi.Init(device, rate, 2, BASS_WASAPI_EXCLUSIVE | BASS_WASAPI_BUFFER,
+                               0.10f, 0, ExclusiveFill, this) != FALSE;
+        };
+        const bool defaultChanged = defaultOutputChanged.exchange(false);
+        if (device != rateCacheDevice || (device == -1 && defaultChanged)) {
+            exclusiveRates.clear();
+            rateCacheDevice = device;
+        }
+        const DWORD nativeRate = current->format.freq;
+        const auto cached = exclusiveRates.find(nativeRate);
+        if (cached != exclusiveRates.end()) {
+            const DWORD rate = cached->second;
+            if (current->Resample(rate, false) && init(rate) && StartExclusive(device, rate, seconds, true))
+                return true;
+            ExclusiveLog("cached exclusive rate failed; retrying negotiation", BASS_ErrorGetCode());
+            exclusiveRates.erase(nativeRate);
+            current->StopResampling();
+        }
+        DWORD rate = nativeRate;
+        if (!init(rate)) {
+            ExclusiveLog("BASS_WASAPI_Init failed", BASS_ErrorGetCode());
+            rate = FindExclusiveRate((DWORD)device, rate, true);
+            if (!rate)
+                return false;
+            if (!current->Resample(rate)) {
+                ExclusiveLog("could not create exclusive resampler", BASS_ErrorGetCode());
+                return false;
+            }
+            if (!init(rate)) {
+                ExclusiveLog("BASS_WASAPI_Init failed at resampled rate", BASS_ErrorGetCode());
+                return false;
+            }
+        }
+        return StartExclusive(device, rate, seconds);
+    }
+
+    bool StartExclusive(int device, DWORD rate, double seconds, bool cached = false)
+    {
+        const DWORD openedDevice = wasapi.GetDevice();
+        const bool deviceChanged = openedDevice != exclusiveDevice;
+        if (deviceChanged)
+            exclusiveRates.clear();
+        if (!wasapi.GetInfo(&output) || output.chans != 2 || output.freq != rate ||
+            (cached && deviceChanged) ||
+            (!current->resampler && !current->Fits(output.freq, output.format)) ||
             !current->Seek(seconds)) {
             ExclusiveLog("opened, but format or seek did not fit", BASS_ErrorGetCode());
             wasapi.Free();
@@ -469,10 +638,14 @@ struct Audio::Impl {
             return false;
         }
         followsDefault = device == -1;
-        exclusiveDevice = wasapi.GetDevice();
+        exclusiveDevice = openedDevice;
         exclusiveGain = volume;
         activeSession = ++session;
         if (wasapi.Start()) {
+            if (current->resampler)
+                exclusiveRates[current->format.freq] = rate;
+            if (next)
+                PrepareExclusiveNext(*next);
             // Start can request a buffer before returning, including when it fails.
             Lock lock(*this);
             exclusiveReady = true;
@@ -499,6 +672,7 @@ struct Audio::Impl {
         spectra.clear();
         if (allowExclusive && TryExclusive(seconds))
             return true;
+        current->StopResampling();
         if (!current->Seek(seconds))
             return false;
         BASS_ChannelSetAttribute(out, BASS_ATTRIB_VOL, volume);
@@ -565,6 +739,7 @@ void Audio::Close()
     if (!impl_->out)
         return;
     impl_->Clear();
+    impl_->exclusiveRates.clear();
     if (impl_->notifying) {
         impl_->wasapi.SetNotify(nullptr, nullptr);
         impl_->notifying = false;
@@ -616,6 +791,8 @@ bool Audio::SetNext(const std::wstring& path)
     bool ok = !track || track->length > 0;
     if (!ok)
         track.reset();
+    if (track && ExclusiveActive())
+        impl_->PrepareExclusiveNext(*track);
     Impl::Lock lock(*impl_);
     std::swap(impl_->next, track);
     return ok;
@@ -675,17 +852,18 @@ LONG Audio::Serial() const
 
 double Audio::Position() const
 {
-    const bool direct = ExclusiveActive();
-    DWORD waiting = direct ? impl_->OutputData(nullptr, BASS_DATA_AVAILABLE) : 0;
+    const bool exclusiveOutput = ExclusiveActive();
+    DWORD waiting = exclusiveOutput ? impl_->OutputData(nullptr, BASS_DATA_AVAILABLE) : 0;
     Impl::Lock lock(*impl_);
     if (!impl_->current)
         return 0;
-    if (!direct)
+    if (!exclusiveOutput)
         waiting = impl_->OutputData(nullptr, BASS_DATA_AVAILABLE);
     if (waiting == (DWORD)-1)
-        waiting = direct ? impl_->output.buflen : 0;
-    double unheard = (double)waiting / kFrame / (direct ? impl_->output.freq : impl_->freq);
-    return std::clamp(impl_->current->Decoded(direct) - unheard, 0.0, impl_->current->length);
+        waiting = exclusiveOutput ? impl_->output.buflen : 0;
+    const DWORD rate = exclusiveOutput ? impl_->output.freq : impl_->freq;
+    double unheard = (double)waiting / kFrame / rate;
+    return std::clamp(impl_->current->Decoded(rate) - unheard, 0.0, impl_->current->length);
 }
 
 double Audio::Duration() const
@@ -839,12 +1017,16 @@ bool Audio::SetDevice(const std::wstring& name)
     // The previous output stays open until Close, because closing it would also free the songs opened on it
     if (!device || !InitDevice(device, impl_->window))
         return false;
-    if (!(impl_->exclusive && ExclusiveAvailable() && Playing()))
-        return BASS_ChannelSetDevice(impl_->out, device);
-    const double heard = Position();
-    impl_->FreeExclusive();
+    const DWORD previous = BASS_ChannelGetDevice(impl_->out);
+    const bool restart = impl_->exclusive && ExclusiveAvailable() && Playing();
+    const double heard = restart ? Position() : 0;
+    if (restart)
+        impl_->FreeExclusive();
     const bool moved = BASS_ChannelSetDevice(impl_->out, device) != FALSE;
-    impl_->StartOutput(heard);
+    if (moved && previous != (DWORD)device)
+        impl_->exclusiveRates.clear();
+    if (restart)
+        impl_->StartOutput(heard);
     return moved;
 }
 
@@ -856,6 +1038,8 @@ void Audio::SetExclusive(bool on)
         Impl::Lock lock(*impl_);
         impl_->exclusive = on;
     }
+    if (!on)
+        impl_->exclusiveRates.clear();
     if ((ExclusiveActive() || (on && ExclusiveAvailable())) && Playing())
         impl_->StartOutput(Position());
 }
@@ -868,6 +1052,7 @@ void Audio::OnExclusiveDeviceChange(LPARAM session)
     const bool defaultChanged = session < 0;
     if (!session || impl_->activeSession != (defaultChanged ? -session : session))
         return;
+    impl_->exclusiveRates.clear();
     const double heard = Position();
     impl_->FreeExclusive();
     if (!defaultChanged && BASS_ChannelGetDevice(impl_->out) != 0 && InitDevice(kDefaultDevice, impl_->window))
