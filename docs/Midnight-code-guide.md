@@ -10,12 +10,11 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 | `plugin/` | The screen (`ui_view.*`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
 | `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
-| `tools/`, `theme-picker/` | Voice tuning tools, a theme picker page |
-| `vendor/` | Third-party libraries (BASS audio, the AIMP SDK headers). Never edited in place |
+| `vendor/` | Third-party libraries (BASS audio). Never edited in place |
 
 ## The desktop app
 
-**It was written for AIMP first.** Midnight began as an AIMP plugin. When it became its own app, the plugin code was kept, and `app/player.*` now supplies the same interfaces AIMP used to (player, playlists, queue). So `plugin/ui_host.cpp` runs unchanged, with or without AIMP.
+**It began as a plugin for another player.** That plugin layer is gone: `app/player.*` now gives `plugin/ui_host.cpp` the player, playlists and queue directly (through `plugin/host_api.h`).
 
 **Window** (`app/main.cpp`): one window with one canvas that fills it. It also handles start with Windows, single-instance (a second launch finds the first window), and the media keys (`media_controls.cpp`).
 

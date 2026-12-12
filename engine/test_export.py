@@ -165,7 +165,7 @@ class Export(unittest.TestCase):
             text = text.replace(f'T\t{old}\t', f'T\tTMP{new}\t', 1)
         with open(home, 'w', encoding='utf-8') as f:
             f.write(text.replace('T\tTMP', 'T\t'))
-        scan_and_export(self.dir.name)                     # AIMP starts and the engine syncs
+        scan_and_export(self.dir.name)                     # Midnight starts and the engine syncs
         self.assertEqual(export.current_dj_set(home), chosen)
 
     def test_your_songs_only_holds_songs_inside_the_music_folders(self):

@@ -161,7 +161,6 @@ struct Action {
         ToggleOnline,
         AddMusicFolder,
         RemoveMusicFolder,
-        OpenAimpSettings,
         ChangeSound,  // crossfade length, volume levelling, equalizer gains or start with Windows: see settings()
         AddSongs,
         AddSongsFolder,
@@ -218,7 +217,7 @@ struct SettingsState {
     bool visualizer = true;  // the moving bars and the Visualizer page
     bool dj = true;          // off in a copy given without the DJ (a no_dj file in the data folder)
     std::vector<std::wstring> musicDirs;
-    bool ownPlayer = false;  // running as its own app, where Midnight has the sound settings AIMP has otherwise
+    bool ownPlayer = false;  // running with Midnight's own player, where Midnight controls the sound settings
     double crossfadeSeconds = 5.0;
     bool levelling = true;  // every song about equally loud
     int visualizerSync = 0;  // ms the bars are shifted later (+) or earlier (-); -60..120
@@ -532,7 +531,7 @@ public:
     Action MiniPlayerHit(POINT point) const;
     void SetMiniPlayerOpen(bool open) { mini_player_open_ = open; }
     bool mini_player_open() const { return mini_player_open_; }
-    // Navigates when a navigation item was hit; returns the action for anything that needs AIMP. Returns true when a repaint is needed.
+    // Navigates when a navigation item was hit; returns the action for anything the host handles. Returns true when a repaint is needed.
     bool Click(int x, int y, Action* action);
     bool DoubleClick(int x, int y, Action* action);
     bool RightClick(int x, int y);
@@ -679,7 +678,6 @@ public:
     const RECT& setting_discord_rect() const { return setting_discord_rect_; }
     const RECT& setting_visualizer_rect() const { return setting_visualizer_rect_; }
     const RECT& setting_add_folder_rect() const { return setting_add_folder_rect_; }
-    const RECT& setting_aimp_rect() const { return setting_aimp_rect_; }
     const RECT& setting_fade_rect() const { return setting_fade_rect_; }
     const RECT& setting_sync_rect() const { return setting_sync_rect_; }
     const RECT& setting_band_rect(int band) const { return setting_band_rects_[band]; }
@@ -759,7 +757,6 @@ private:
         ToggleOnline,
         AddMusicFolder,
         RemoveMusicFolder,
-        OpenAimpSettings,
         DragSetting,
         EqualizerPreset,
         ToggleStartWithWindows,
@@ -1071,7 +1068,6 @@ private:
     RECT setting_visualizer_rect_{};
     RECT setting_online_rect_{};
     RECT setting_add_folder_rect_{};
-    RECT setting_aimp_rect_{};
     RECT setting_fade_rect_{};
     RECT setting_sync_rect_{};
     RECT setting_band_rects_[10]{};

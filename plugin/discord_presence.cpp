@@ -106,7 +106,7 @@ Presence::~Presence()
         quit_ = true;
     }
     wake_.notify_all();
-    CancelSynchronousIo(worker_.native_handle());  // never hold up AIMP's exit on a stuck pipe
+    CancelSynchronousIo(worker_.native_handle());  // never hold up exit on a stuck pipe
     worker_.join();
 }
 
@@ -219,7 +219,7 @@ void Presence::Run()
     }
     lock.unlock();
     // No goodbye message: Discord clears the status itself when the pipe closes, and a frozen Discord could
-    // otherwise hold up AIMP's exit while it waits for the reply
+    // otherwise hold up exit while it waits for the reply
     Disconnect();
 }
 

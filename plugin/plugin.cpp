@@ -10,31 +10,11 @@
 #include <string>
 
 #include "ui_text.h"
-#include "apiCore.h"
-#include "apiFileManager.h"
-#include "apiMessages.h"
-#include "apiPlayer.h"
-#include "apiPlugin.h"
 #include "data_dir.h"
+#include "host_api.h"
 #include "ui_host.h"
 
 namespace {
-
-const UINT kAutoOpenDelayMs = 50;
-
-std::wstring GetString(IAIMPPropertyList* list, int id)
-{
-    IAIMPString* value = nullptr;
-    std::wstring result;
-    if (list && SUCCEEDED(list->GetValueAsObject(id, IID_IAIMPString, (void**)&value)) && value) {
-        const TChar* data = value->GetData();
-        int length = value->GetLength();
-        if (data && length > 0)
-            result.assign(data, length);
-        value->Release();
-    }
-    return result;
-}
 
 struct Track {
     std::wstring path, title, artist, album, genre;
@@ -44,132 +24,65 @@ struct Track {
     bool open = false;
 };
 
-class Plugin;
-void CALLBACK AutoOpenTimer(HWND, UINT, UINT_PTR, DWORD);
-
-class Hook : public IAIMPMessageHook {
+class Session {
 public:
-    explicit Hook(Plugin* owner) : owner_(owner) {}
-    HRESULT WINAPI QueryInterface(REFIID id, LPVOID* object) override
+    bool Initialize(midnight::AppHost* host)
     {
-        if (!object)
-            return E_POINTER;
-        if (id == IID_IUnknown || id == IID_IAIMPMessageHook) {
-            *object = this;
-            return S_OK;
-        }
-        *object = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG WINAPI AddRef() override { return 1; }
-    ULONG WINAPI Release() override { return 1; }
-    void WINAPI CoreMessage(LongWord message, int param1, void* param2, HRESULT* result) override;
-
-private:
-    Plugin* owner_;
-};
-
-class Plugin : public IAIMPPlugin {
-public:
-    Plugin() : hook_(this) {}
-
-    HRESULT WINAPI QueryInterface(REFIID id, LPVOID* object) override
-    {
-        if (!object)
-            return E_POINTER;
-        if (id == IID_IUnknown) {
-            *object = this;
-            return S_OK;
-        }
-        *object = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG WINAPI AddRef() override { return 1; }
-    ULONG WINAPI Release() override { return 1; }
-
-    TChar* WINAPI InfoGet(int index) override
-    {
-        switch (index) {
-        case AIMP_PLUGIN_INFO_NAME: return const_cast<TChar*>(L"Midnight Taste Recorder");
-        case AIMP_PLUGIN_INFO_AUTHOR: return const_cast<TChar*>(L"Midnight");
-        case AIMP_PLUGIN_INFO_SHORT_DESCRIPTION: return const_cast<TChar*>(L"Records what you play and skip for the taste engine");
-        default: return nullptr;
-        }
-    }
-    LongWord WINAPI InfoGetCategories() override { return AIMP_PLUGIN_CATEGORY_ADDONS; }
-
-    HRESULT WINAPI Initialize(IAIMPCore* core) override
-    {
-        if (!core)
-            return E_INVALIDARG;
-        if (FAILED(core->QueryInterface(IID_IAIMPServiceMessageDispatcher, (void**)&dispatcher_)) ||
-            FAILED(core->QueryInterface(IID_IAIMPServicePlayer, (void**)&player_))) {
+        if (!host)
+            return false;
+        player_ = host->Player();
+        if (!player_) {
             Finalize();
-            return E_FAIL;
+            return false;
         }
         directory_ = DataDirectory();
         if (!directory_.empty())
             SHCreateDirectoryExW(nullptr, directory_.c_str(), nullptr);
-        window_.Install(core, player_, directory_);
-        HRESULT hooked = dispatcher_->Hook(&hook_);
-        if (hooked != S_OK)
+        if (!window_.Install(host, directory_)) {
             Finalize();
-        return hooked;
+            return false;
+        }
+        host_ = host;
+        host_->SetEventHandler([this](midnight::PlayerEvent event, int param) { OnEvent(event, param); });
+        return true;
     }
 
-    HRESULT WINAPI Finalize() override
+    void Open() { window_.Open(); }
+
+    void Finalize()
     {
-        if (autoOpenTimerId_) {
-            KillTimer(nullptr, autoOpenTimerId_);
-            autoOpenTimerId_ = 0;
-        }
         window_.Uninstall();
         Finish();
-        if (dispatcher_) {
-            dispatcher_->Unhook(&hook_);
-            dispatcher_->Release();
-            dispatcher_ = nullptr;
+        if (host_) {
+            host_->SetEventHandler(nullptr);
+            host_ = nullptr;
         }
-        if (player_) {
-            player_->Release();
-            player_ = nullptr;
-        }
-        return S_OK;
+        player_ = nullptr;
     }
 
-    void WINAPI SystemNotification(int, IUnknown*) override {}
-
-    void AutoOpen()
+    void OnEvent(midnight::PlayerEvent event, int param)
     {
-        autoOpenTimerId_ = 0;
-        window_.AutoOpen();
-    }
-
-    void OnMessage(LongWord message, int param1)
-    {
-        if (message == AIMP_MSG_EVENT_LOADED && !autoOpenTimerId_)
-            autoOpenTimerId_ = SetTimer(nullptr, 0, kAutoOpenDelayMs, AutoOpenTimer);
         if (!player_)
             return;
-        if (message == AIMP_MSG_EVENT_STREAM_START || message == AIMP_MSG_EVENT_STREAM_START_SUBTRACK) {
+        using midnight::PlayerEvent;
+        if (event == PlayerEvent::StreamStart || event == PlayerEvent::StreamStartSubtrack) {
+            bool subtrack = event == PlayerEvent::StreamStartSubtrack;
             Finish();
-            Begin(message == AIMP_MSG_EVENT_STREAM_START_SUBTRACK);
-            if (message == AIMP_MSG_EVENT_STREAM_START && track_.open && !track_.path.empty()) {
+            Begin(subtrack);
+            if (!subtrack && track_.open && !track_.path.empty()) {
                 djPrep_.OnTrackStart(track_.path);
                 window_.OnTrackStart(track_.path);
             } else {
                 djPrep_.Reset();
             }
             window_.SyncPlayer();
-            if (message == AIMP_MSG_EVENT_STREAM_START)
+            if (!subtrack)
                 window_.SyncQueue();
-        } else if (message == AIMP_MSG_EVENT_PLAYER_UPDATE_POSITION || message == AIMP_MSG_EVENT_PLAYER_UPDATE_POSITION_HR) {
-            double now = 0;
-            if (SUCCEEDED(player_->GetPosition(&now)))
-                position_ = now;
+        } else if (event == PlayerEvent::PositionTick) {
+            position_ = player_->Position();
             double dur = track_.duration;
-            double playerDur = 0;
-            if (SUCCEEDED(player_->GetDuration(&playerDur)) && std::isfinite(playerDur) && playerDur > 0.0)
+            double playerDur = player_->Duration();
+            if (std::isfinite(playerDur) && playerDur > 0.0)
                 dur = playerDur;
             if (track_.open && djPrep_.ShouldPrepare(position_, dur)) {
                 std::wstring nextPath = window_.ResolveNextSongPath(track_.path);
@@ -177,29 +90,26 @@ public:
                     window_.StartPrepDj(nextPath, track_.path);
             }
             window_.SyncPlayer();
-        } else if (message == AIMP_MSG_EVENT_STREAM_END) {
+        } else if (event == PlayerEvent::StreamEnd) {
             Finish();
             djPrep_.Reset();
-            window_.OnStreamEnd(param1);
+            window_.OnStreamEnd(param);
             window_.SyncPlayer();
-        } else if (message == AIMP_MSG_EVENT_PLAYER_STATE) {
-            if (param1 == AIMP_PLAYER_STATE_STOPPED) {
+        } else if (event == PlayerEvent::StateChanged) {
+            if (param == (int)midnight::PlayerState::Stopped) {
                 djPrep_.Reset();
                 window_.OnPlaybackStopped();
             }
             window_.SyncPlayer();
-        } else if (message == AIMP_MSG_EVENT_PLAYING_FILE_INFO || message == AIMP_MSG_EVENT_OPTIONS ||
-                   message == AIMP_MSG_EVENT_PLAYBACK_QUEUE ||
-                   (message == AIMP_MSG_EVENT_PROPERTY_VALUE &&
-                    (param1 == AIMP_MSG_PROPERTY_VOLUME || param1 == AIMP_MSG_PROPERTY_PLAYER_POSITION ||
-                     param1 == AIMP_MSG_PROPERTY_SHUFFLE || param1 == AIMP_MSG_PROPERTY_REPEAT ||
-                     param1 == AIMP_MSG_PROPERTY_CROSSMIXING || param1 == AIMP_MSG_PROPERTY_EQUALIZER))) {
+        } else if (event == PlayerEvent::TrackInfoChanged || event == PlayerEvent::OutputsChanged ||
+                   event == PlayerEvent::QueueChanged || event == PlayerEvent::Seeked ||
+                   event == PlayerEvent::SettingsChanged) {
             window_.SyncPlayer();
-            if (message == AIMP_MSG_EVENT_PLAYING_FILE_INFO)
+            if (event == PlayerEvent::TrackInfoChanged)
                 window_.RefreshImportedTags();
-            if (message == AIMP_MSG_EVENT_OPTIONS)
+            if (event == PlayerEvent::OutputsChanged)
                 window_.SyncOutputs();
-            if (message == AIMP_MSG_EVENT_PLAYBACK_QUEUE)
+            if (event == PlayerEvent::QueueChanged)
                 window_.SyncQueue();
         }
     }
@@ -208,28 +118,19 @@ private:
     // A radio station changing its song keeps the stream running, so the new song starts counting from the current position.
     void Begin(bool subtrack)
     {
-        IAIMPFileInfo* info = nullptr;
-        if (FAILED(player_->GetInfo(&info)) || !info)
+        TrackItem info;
+        if (!player_->CurrentTrackInfo(info))
             return;
         track_ = Track();
-        track_.path = GetString(info, AIMP_FILEINFO_PROPID_FILENAME);
-        if (track_.path.empty())
-            track_.path = GetString(info, AIMP_FILEINFO_PROPID_URL);
-        track_.title = GetString(info, AIMP_FILEINFO_PROPID_TITLE);
-        track_.artist = GetString(info, AIMP_FILEINFO_PROPID_ARTIST);
-        track_.album = GetString(info, AIMP_FILEINFO_PROPID_ALBUM);
-        track_.genre = GetString(info, AIMP_FILEINFO_PROPID_GENRE);
-        int bpm = 0;
-        double duration = 0;
-        if (SUCCEEDED(info->GetValueAsInt32(AIMP_FILEINFO_PROPID_BPM, &bpm)))
-            track_.bpm = bpm;
-        if (SUCCEEDED(info->GetValueAsFloat(AIMP_FILEINFO_PROPID_DURATION, &duration)))
-            track_.duration = duration;
-        info->Release();
+        track_.path = info.path;
+        track_.title = info.title;
+        track_.artist = info.artist;
+        track_.album = info.album;
+        track_.genre = info.genre;
+        track_.bpm = info.bpm;
+        track_.duration = info.duration;
         track_.open = true;
-        double start = 0;
-        if (subtrack && SUCCEEDED(player_->GetPosition(&start)))
-            track_.start = start;
+        track_.start = subtrack ? player_->Position() : 0.0;
         position_ = track_.start;
     }
 
@@ -260,36 +161,30 @@ private:
         CloseHandle(file);
     }
 
-    Hook hook_;
     HomeWindow window_;
-    IAIMPServiceMessageDispatcher* dispatcher_ = nullptr;
-    IAIMPServicePlayer* player_ = nullptr;
+    midnight::AppHost* host_ = nullptr;
+    midnight::PlayerHost* player_ = nullptr;
     std::wstring directory_;
     Track track_;
     double position_ = 0;
     DjPrepTracker djPrep_;
-    UINT_PTR autoOpenTimerId_ = 0;
 };
 
-Plugin g_plugin;
-
-void CALLBACK AutoOpenTimer(HWND, UINT, UINT_PTR id, DWORD)
-{
-    KillTimer(nullptr, id);
-    g_plugin.AutoOpen();
-}
-
-void WINAPI Hook::CoreMessage(LongWord message, int param1, void*, HRESULT*)
-{
-    owner_->OnMessage(message, param1);
-}
+Session g_session;
 
 }  // namespace
 
-extern "C" __declspec(dllexport) HRESULT WINAPI AIMPPluginGetHeader(IAIMPPlugin** header)
+bool StartMidnight(midnight::AppHost* host)
 {
-    if (!header)
-        return E_POINTER;
-    *header = &g_plugin;
-    return S_OK;
+    return g_session.Initialize(host);
+}
+
+void OpenMidnight()
+{
+    g_session.Open();
+}
+
+void StopMidnight()
+{
+    g_session.Finalize();
 }

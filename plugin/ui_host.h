@@ -1,37 +1,21 @@
 #pragma once
 #include "discord_presence.h"
+#include "host_api.h"
 #include "ui_view.h"
-#include "app_service.h"
 
 #include <memory>
 #include <set>
 
-#include "apiActions.h"
-#include "apiCore.h"
-#include "apiGUI.h"
-#include "apiMenu.h"
-#include "apiMessages.h"
-#include "apiPlayer.h"
-#include "apiPlaylists.h"
-
 class WavPlayer;
 
-// The Midnight window inside AIMP: a native AIMP form with a paint box that draws the View.
-class HomeWindow : public IAIMPActionEvent,
-                   public IAIMPUIFormEvents,
-                   public IAIMPUIDrawEvents,
-                   public IAIMPUIMouseEvents,
-                   public IAIMPUIMouseWheelEvents,
-                   public IAIMPUIKeyboardEvents {
+// The Midnight window: renders the View in a host window.
+class HomeWindow : public midnight::WindowEvents {
 public:
     HomeWindow();
     ~HomeWindow();
-    // Adds the "Midnight" item to AIMP's main menu. Returns false when AIMP lacks a service we need.
-    bool Install(IAIMPCore* core, IAIMPServicePlayer* player, const std::wstring& dataDir);
+    bool Install(midnight::AppHost* host, const std::wstring& dataDir);
     void Uninstall();
     void Open();
-    // Opens the window once AIMP has finished loading and minimizes AIMP's main window, unless no_autostart exists.
-    void AutoOpen();
     void SyncPlayer();
     void SyncOutputs();
     void SyncQueue();
@@ -42,37 +26,19 @@ public:
     std::wstring ResolveNextSongPath(const std::wstring& currentPath) const;
     void StartPrepDj(const std::wstring& songPath, const std::wstring& prevPath);
 
-    HRESULT WINAPI QueryInterface(REFIID id, LPVOID* object) override;
-    ULONG WINAPI AddRef() override { return 1; }
-    ULONG WINAPI Release() override { return 1; }
-
-    void WINAPI OnExecute(IUnknown*) override { Open(); }
-
-    void WINAPI OnActivated(IAIMPUIForm*) override {}
-    void WINAPI OnDeactivated(IAIMPUIForm*) override {}
-    void WINAPI OnCreated(IAIMPUIForm*) override {}
-    void WINAPI OnDestroyed(IAIMPUIForm*) override { Teardown(false); }
-    // Closing the window with its X quits AIMP.
-    void WINAPI OnCloseQuery(IAIMPUIForm*, BOOL* canClose) override;
-    void WINAPI OnLocalize(IAIMPUIForm*) override {}
-    void WINAPI OnShortCut(IAIMPUIForm*, WORD, WORD, BOOL*) override {}
-
-    void WINAPI OnDraw(IUnknown* sender, HCANVAS canvas, const RECT r) override;
-    void WINAPI OnMouseDoubleClick(IUnknown* sender, TAIMPUIMouseButton button, int x, int y, WORD modifiers) override;
-    void WINAPI OnMouseDown(IUnknown* sender, TAIMPUIMouseButton button, int x, int y, WORD modifiers) override;
-    void WINAPI OnMouseLeave(IUnknown* sender) override;
-    void WINAPI OnMouseMove(IUnknown* sender, int x, int y, WORD modifiers) override;
-    void WINAPI OnMouseUp(IUnknown* sender, TAIMPUIMouseButton button, int x, int y, WORD modifiers) override;
-    BOOL WINAPI OnMouseWheel(IUnknown* sender, int delta, int x, int y, WORD modifiers) override;
-    void WINAPI OnEnter(IUnknown*) override {}
-    void WINAPI OnExit(IUnknown*) override {}
-    void WINAPI OnKeyDown(IUnknown* sender, WORD* key, WORD modifiers) override;
-    void WINAPI OnKeyPress(IUnknown* sender, WCHAR* key) override;
-    void WINAPI OnKeyUp(IUnknown*, WORD*, WORD) override {}
+    void OnDestroyed() override { Teardown(); }
+    void OnPaint(HDC canvas, const RECT& bounds) override;
+    void OnMouseDoubleClick(midnight::MouseButton button, int x, int y, unsigned modifiers) override;
+    void OnMouseDown(midnight::MouseButton button, int x, int y, unsigned modifiers) override;
+    void OnMouseLeave() override;
+    void OnMouseMove(int x, int y, unsigned modifiers) override;
+    void OnMouseUp(midnight::MouseButton button, int x, int y, unsigned modifiers) override;
+    void OnMouseWheel(int delta, int x, int y, unsigned modifiers) override;
+    void OnKeyDown(uint16_t key, unsigned modifiers) override;
+    void OnKeyPress(wchar_t ch) override;
 
 private:
     static void CALLBACK DjTimerProc(HWND, UINT, UINT_PTR, DWORD);
-    IAIMPString* MakeString(const std::wstring& text);
     void Log(const char* what, HRESULT result);
     void Reload();
     bool SavePlaylists();
@@ -87,18 +53,18 @@ private:
     void CloseOpenMutex();
     void Perform(const Action& action);
     void QueueTrack(const std::wstring& path, bool playNext);
-    void Enqueue(IAIMPPlaylist* playlist, const std::wstring& path, int insertIn, bool first);
-    void Unqueue(IAIMPPlaylistQueue* queue, IAIMPPlaylistItem* item);
-    std::vector<IAIMPPlaylistItem*> QueuedItems() const;
-    std::vector<int> UnqueuedFrom(IAIMPPlaylist* playlist, int first) const;
-    IAIMPPlaylist* FindOwnPlaylist(IAIMPString* name) const;
-    IAIMPPlaylist* CreateOwnPlaylist(IAIMPString* name);
-    IAIMPPlaylist* PreparePlaylist(const PlaylistItem& list);
-    void ApplySmartShuffle(int listIndex, IAIMPPlaylist* target = nullptr);
+    void Enqueue(midnight::Playlist* playlist, const std::wstring& path, int insertIn, bool first);
+    void Unqueue(const midnight::PlaylistItemPtr& item);
+    std::vector<midnight::PlaylistItemPtr> QueuedItems() const;
+    std::vector<int> UnqueuedFrom(midnight::Playlist* playlist, int first) const;
+    midnight::Playlist* FindOwnPlaylist(const std::wstring& name) const;
+    midnight::Playlist* CreateOwnPlaylist(const std::wstring& name);
+    midnight::Playlist* PreparePlaylist(const PlaylistItem& list);
+    void ApplySmartShuffle(int listIndex, midnight::Playlist* target = nullptr);
     void RestoreSmartShuffle();
     bool IsSmartRecommendedPath(const std::wstring& path) const;
-    TrackItem TrackFromPlaylistItem(IAIMPPlaylistItem* item) const;
-    IAIMPPlaylist* ActiveOrPlayingPlaylist(int* outPlayingIndex) const;
+    TrackItem TrackFromPlaylistItem(const midnight::PlaylistItemPtr& item) const;
+    midnight::Playlist* ActiveOrPlayingPlaylist(int* outPlayingIndex) const;
     void StartSleepFadeOut();
     bool AppendMusicDir(const std::wstring& folder);
     void ImportMediaPaths(const std::vector<std::wstring>& rawPaths, int targetListIndex);
@@ -124,12 +90,11 @@ private:
     bool WarmUpDj();
     void ReleaseDjModels();
     void UpdateDjReady(ULONGLONG now);
-    HRESULT PlayFromTop(IAIMPPlaylist* playlist);
+    bool PlayFromTop(midnight::Playlist* playlist);
     void FadeVolumeBack();
     void StepVolumeFade(ULONGLONG now);
     void FocusForm();
-    void MinimizeAimpMainWindow();
-    void Teardown(bool release);
+    void Teardown();
     void OnDjTimer();
     void StartDjTimer();
     void StopDjTimer();
@@ -159,16 +124,9 @@ private:
     bool IsCurrentPlaylistDj(const std::wstring& path) const;
     bool IsInDjSet(const std::wstring& path) const;
 
-    IAIMPUIForm* form_ = nullptr;
-    IAIMPCore* core_ = nullptr;
-    IAIMPServicePlayer* player_ = nullptr;
-    IAIMPServiceUI* ui_ = nullptr;
-    IMidnightApp* app_ = nullptr;  // only when Midnight runs as its own app
-    IAIMPServiceMessageDispatcher* dispatcher_ = nullptr;
-    bool quitting_ = false;
-    IAIMPServicePlaylistManager* playlists_ = nullptr;
-    IAIMPUIPaintBox* paint_ = nullptr;
-    IAIMPMenuItem* menu_ = nullptr;
+    midnight::AppHost* host_ = nullptr;
+    midnight::PlayerHost* player_ = nullptr;
+    midnight::WindowHost* window_ = nullptr;
     std::wstring dir_;
     std::unique_ptr<GdiplusScope> gdiplus_;
     View view_;
@@ -182,8 +140,8 @@ private:
     bool syncAgain_ = false;        // songs were added while a scan was running: scan once more after it
     std::wstring djProcessPath_;
     bool introProcessOwned_ = false;
-    IAIMPPlaylist* pendingDjPlaylist_ = nullptr;
-    std::vector<IAIMPPlaylistItem*> queuedCopies_;  // playlist entries that are only there to be queued
+    midnight::Playlist* pendingDjPlaylist_ = nullptr;
+    std::vector<midnight::PlaylistItemPtr> queuedCopies_;  // playlist entries that are only there to be queued
     std::wstring djPlaylistId_;
     std::wstring introTrackPath_;
     std::wstring suppressedIntroPath_;
@@ -213,7 +171,7 @@ private:
     float fadeTo_ = 0.0f;
     ULONGLONG fadeStartTick_ = 0;
     bool smartShuffle_ = false;
-    IAIMPPlaylist* smartPlaylist_ = nullptr;  // the one Smart Shuffle rearranged: only that one is put back
+    midnight::Playlist* smartPlaylist_ = nullptr;  // the one Smart Shuffle rearranged: only that one is put back
     bool playlistsRead_ = false;
     bool likesRead_ = false;
     HANDLE openMutex_ = nullptr;

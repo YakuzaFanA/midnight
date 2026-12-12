@@ -1,6 +1,6 @@
 # Midnight — Design direction
 
-Applies to the AIMP window (`plugin/ui_view.cpp`) and the theme picker (`theme-picker/index.html`). Read it with `RULES.md` before touching any UI.
+Applies to the Midnight window (`plugin/ui_view.cpp`) and its `theme.json`. Read it with `RULES.md` before touching any UI.
 
 **Source of direction.** Mood, cover style and layered surfaces come from the owner's answers: *cool and nocturnal*, *clear hierarchy*, *no clutter*. Desktop ergonomics pair a familiar music-player workspace (`Your Library` left rail, top navigation & search bar, central editorial shelves, collapsible right rail, and bottom playback bar) with Midnight's cool nocturnal palette.
 
@@ -28,7 +28,7 @@ Two cores plus one accent (R-29). Neutrals do not count.
 | Core 2 | Harbor teal | `#3E7C86` | Subtle default header tint, avatar tint, recommended row tags, drag indicators |
 | Accent | Ember | `#E8765C` | Content play buttons, DJ action button, progress fill, active track & playlist titles, liked hearts, active bar toggles & dots, active Connect device & strip, Settings switches |
 | Text on accent | Soot | `#1A0E0B` | Glyphs and text drawn on Ember |
-| Sound bars | Steel | `#6F86A6` | The small spectrum in the bottom bar (`Theme.bars`); not set by the theme picker |
+| Sound bars | Steel | `#6F86A6` | The small spectrum in the bottom bar (`Theme.bars`) |
 
 Contrast (R-25), measured against the panel `#0F1730`: Bone is above 13:1, Mist about 7:1. Ember on Soot is about 6.4:1. Ember is strictly reserved for primary play controls on content, playback progress, liked hearts, active state markers, active output selection, and Settings switches. It does not appear on passive chrome, avatar circles, or decorative halos.
 
@@ -108,9 +108,9 @@ Plain transitions only, all within `150–250 ms` (`200 ms` page fade/10px rise,
 
 List and search views show concise factual empty states using real counts and library status. No fake listeners, no invented play counts, no emoji.
 
-## Theme picker mapping
+## theme.json mapping
 
-`theme.json` keys map to this direction like so, and the picker's reset and default preset become "Late-night drive":
+`theme.json` keys map to this direction like so:
 
 `bg` = Ink, `surface` = Night slate, `surface2` = Dusk, `text` = Bone, `subtext` = Mist, `accent` = Ember, `accentText` = Soot. Radius default 10 in JSON config; panel surfaces render at 8px. Core 2 (Harbor teal `#3E7C86`) and the cover set are fixed by the design, not by the picker.
 
@@ -119,4 +119,4 @@ List and search views show concise factual empty states using real counts and li
 - **Entry and layout:** `DJ` lives as a row in `Your Library` (near the top in `All` and `Mixes`), plus a shortcut tile and card in Home (`Made for you` when `All` chip is selected). Opening it navigates the center panel to the `DJ` screen while keeping the Top Bar navigation (`Back`/`Forward`), Left Library, Right Panel, and Bottom Bar intact.
 - **DJ cover & controls:** Shows a clean cover (`8px` radius; track artwork when playing, or DJ cover when idle) framed by a solid `2px` Ember outline while speaking (no multi-layer glow halos and no expanding ripple rings), title/artist below, a flat circular Ember DJ headphones button (hover lightens cleanly without growing/glowing), and an adjacent Dusk `Off` button when enabled.
 - **States:** While preparing its initial intro before ready, DJ entries read `"DJ loading"` and are dimmed/disabled; clicking starts intro-then-play with broadcast ducking and `dj_voice.wav` / SAPI fallback cleanly separated in the audio layer.
-- **Skipping & background worker behavior:** Unchanged (`dj.py`, 4s talk window, 10-track lookahead, `dj_off` state, AIMP shuffle save/restore, `dj_sessions.json` fresh set per start).
+- **Skipping & background worker behavior:** Unchanged (`dj.py`, 4s talk window, 10-track lookahead, `dj_off` state, shuffle save/restore, `dj_sessions.json` fresh set per start).

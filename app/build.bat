@@ -7,7 +7,7 @@ set "BASS=..\vendor\bass"
 rc /nologo /fo build\midnight.res midnight.rc || exit /b 1
 rem Windows' media interfaces need C++20
 cl /nologo /c /EHsc /O2 /std:c++20 /W3 /I ..\plugin media_controls.cpp /Fobuild\ || exit /b 1
-cl /nologo /EHsc /O2 /std:c++17 /W3 /MP /I "..\vendor\aimp-sdk\Sources\Cpp" /I ..\plugin /I "%BASS%" main.cpp player.cpp audio.cpp ..\plugin\plugin.cpp ..\plugin\ui_host.cpp ..\plugin\ui_view.cpp ..\plugin\ui_files.cpp ..\plugin\discord_presence.cpp /Fobuild\ /Febuild\Midnight.exe /link build\media_controls.obj /SUBSYSTEM:WINDOWS /MANIFEST:NO build\midnight.res "%BASS%\bass.lib" "%BASS%\bassmix.lib" "%BASS%\bassloud.lib" ole32.lib shell32.lib advapi32.lib gdiplus.lib user32.lib gdi32.lib winmm.lib dwmapi.lib propsys.lib windowsapp.lib || exit /b 1
+cl /nologo /EHsc /O2 /std:c++17 /W3 /MP /I ..\plugin /I "%BASS%" main.cpp player.cpp audio.cpp ..\plugin\plugin.cpp ..\plugin\ui_host.cpp ..\plugin\ui_view.cpp ..\plugin\ui_files.cpp ..\plugin\discord_presence.cpp /Fobuild\ /Febuild\Midnight.exe /link build\media_controls.obj /SUBSYSTEM:WINDOWS /MANIFEST:NO build\midnight.res "%BASS%\bass.lib" "%BASS%\bassmix.lib" "%BASS%\bassloud.lib" ole32.lib shell32.lib advapi32.lib gdiplus.lib user32.lib gdi32.lib winmm.lib dwmapi.lib propsys.lib windowsapp.lib || exit /b 1
 copy /y "%BASS%\bass.dll" build >nul
 if exist "%BASS%\basswasapi.dll" copy /y "%BASS%\basswasapi.dll" build >nul
 copy /y "%BASS%\bassflac.dll" build >nul

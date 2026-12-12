@@ -86,40 +86,24 @@ static void FreshStart(const std::wstring& dir)
     g_state = 0;
 }
 
-static IAIMPPlaylist* Fill(Player& p, const wchar_t* name, std::vector<std::wstring> songs)
+static Playlist* Fill(Player& p, const wchar_t* name, std::vector<std::wstring> songs)
 {
-    IAIMPString* text = NewString(name);
-    IAIMPPlaylist* list = nullptr;
-    p.CreatePlaylist(text, TRUE, &list);
-    text->Release();
-    for (const std::wstring& song : songs) {
-        IAIMPString* path = NewString(song);
-        list->Add(path, 0, -1);
-        path->Release();
-    }
-    list->Release();  // the player keeps it
+    Playlist* list = p.CreatePlaylist(name, true);
+    list->AddList(songs);
     return list;
 }
 
-static void PlayIndex(Player& p, IAIMPPlaylist* list, int index)
+static void PlayIndex(Player& p, Playlist* list, int index)
 {
-    IAIMPPlaylistItem* item = nullptr;
-    list->GetItem(index, IID_IAIMPPlaylistItem, (void**)&item);
-    p.Play2(item);
-    item->Release();
+    p.PlayItem(list->Item(index));
 }
 
 // What Midnight does for "Add to queue" (at the end) and "Play next" (behind the current song)
-static void Queue(Player& p, IAIMPPlaylist* list, const wchar_t* song, bool next)
+static void Queue(Player& p, Playlist* list, const wchar_t* song, bool next)
 {
     int at = next ? p.current()->index + 1 : -1;
-    IAIMPString* path = NewString(song);
-    list->Add(path, 0, at);
-    path->Release();
-    IAIMPPlaylistItem* item = nullptr;
-    list->GetItem(next ? at : list->GetItemCount() - 1, IID_IAIMPPlaylistItem, (void**)&item);
-    p.Add(item, next);
-    item->Release();
+    if (auto item = list->Add(song, at))
+        p.Queue().Add(item, next);
 }
 
 // The song ends by itself: Audio asks for the next one and moves on to it
@@ -280,12 +264,12 @@ static void TestRandomOperations(const std::wstring& dir)
         std::vector<std::wstring> songs;
         for (int i = 0; i < 40; ++i)
             songs.push_back(i % 9 == 4 ? L"missing-" + std::to_wstring(i) : L"song-" + std::to_wstring(i));
-        IAIMPPlaylist* list = Fill(p, L"Random", songs);
+        Playlist* list = Fill(p, L"Random", songs);
         std::set<std::wstring> everAdded(songs.begin(), songs.end());  // the only songs that may ever play
         everAdded.insert(L"queued");
         int played = 0;
         for (int step = 0; step < 20000; ++step) {
-            const int count = list->GetItemCount();
+            const int count = list->Count();
             switch (rng() % 14) {
             case 0: if (count) PlayIndex(p, list, (int)(rng() % count)); break;
             case 1: p.Next(); break;
@@ -297,25 +281,17 @@ static void TestRandomOperations(const std::wstring& dir)
                 if (p.current()) {  // as the app does it: the new song's place is clamped to the end of the list
                     const bool next = rng() % 2;
                     const int at = next ? p.current()->index + 1 : -1;
-                    IAIMPString* path = NewString(L"queued");
-                    list->Add(path, 0, at);
-                    path->Release();
-                    const int added = at >= 0 && at < list->GetItemCount() ? at : list->GetItemCount() - 1;
-                    IAIMPPlaylistItem* item = nullptr;
-                    if (SUCCEEDED(list->GetItem(added, IID_IAIMPPlaylistItem, (void**)&item)) && item) {
-                        p.Add(item, next);
-                        item->Release();
-                    }
+                    if (auto item = list->Add(L"queued", at))
+                        p.Queue().Add(item, next);
                 }
                 break;
             case 8: case 9: SongEnds(p); break;
-            case 10: if (count > 1) list->Delete2((int)(rng() % count)); break;
-            case 11: if (rng() % 50 == 0) list->DeleteAll(); break;
+            case 10: if (count > 1) list->RemoveAt((int)(rng() % count)); break;
+            case 11: if (rng() % 50 == 0) list->Clear(); break;
             case 12: {
-                IAIMPString* path = NewString(L"added-" + std::to_wstring(step));
-                everAdded.insert(L"added-" + std::to_wstring(step));
-                list->Add(path, 0, count ? (int)(rng() % (count + 1)) : -1);
-                path->Release();
+                std::wstring added = L"added-" + std::to_wstring(step);
+                everAdded.insert(added);
+                list->Add(added, count ? (int)(rng() % (count + 1)) : -1);
                 break;
             }
             default: p.ApplySettings(); p.RefreshNext(); break;
@@ -348,19 +324,10 @@ int main()
         CHECK(!p.settings.exclusive);
         p.OnAudio((WPARAM)AudioEvent::ExclusiveDeviceChanged, 17);
         CHECK(g_outputSession == 17);
-        IAIMPPlaylist* list = Fill(p, L"Unscanned", {L"C:\\test-music\\unscanned.mp3"});
-        IAIMPPlaylistItem* item = nullptr;
-        list->GetItem(0, IID_IAIMPPlaylistItem, (void**)&item);
-        IAIMPFileInfo* info = nullptr;
-        CHECK(SUCCEEDED(item->GetValueAsObject(AIMP_PLAYLISTITEM_PROPID_FILEINFO, IID_IAIMPFileInfo, (void**)&info)));
-        CHECK(info != nullptr);
-        if (info) {
-            IAIMPString* artist = nullptr;
-            CHECK(FAILED(info->GetValueAsObject(AIMP_FILEINFO_PROPID_ARTIST, IID_IAIMPString, (void**)&artist)));
-            if (artist)
-                artist->Release();
-            info->Release();
-        }
+        Playlist* list = Fill(p, L"Unscanned", {L"C:\\test-music\\unscanned.mp3"});
+        midnight::PlaylistItemPtr item = list->Item(0);
+        CHECK(item != nullptr);
+        CHECK(item->Info().artist.empty());
         CHECK(WaitForSingleObject(g_tagRead, 1000) == WAIT_OBJECT_0);
         bool ready = true;
         CHECK(p.Info(L"C:\\test-music\\unscanned.mp3", &ready).title == L"unscanned" && !ready);
@@ -372,27 +339,35 @@ int main()
                 Sleep(1);
         }
         CHECK(ready && tagged.artist == L"Tagged Artist");
-        item->Release();
+        CHECK(p.OutputDevice() == L"WASAPI: Windows Default");
+        auto outputs = p.OutputDevices();
+        CHECK(outputs.size() == 2 && outputs[0] == L"WASAPI: Windows Default" && outputs[1] == L"WASAPI: Headphones");
+        CHECK(p.SetOutputDevice(L"WASAPI: Headphones") && p.settings.device == L"Headphones");
+        CHECK(p.SetOutputDevice(L"WASAPI: Windows Default") && p.settings.device.empty());
     }
     CloseHandle(g_tagRead);
     CloseHandle(g_releaseTags);
     {
         FreshStart(dir);
         Player p(dir);
-        IAIMPPlaylist* list = Fill(p, L"Mix \x2665", {L"a", L"b", L"c", L"d"});
+        Playlist* list = Fill(p, L"Mix \x2665", {L"a", L"b", L"c", L"d"});
         PlayIndex(p, list, 1);
-        CHECK(g_playing == L"b" && p.GetState() == 2);
+        CHECK(g_playing == L"b" && p.State() == midnight::PlayerState::Playing);
+        TrackItem playingInfo;
+        CHECK(p.CurrentTrackInfo(playingInfo) && playingInfo.path == L"b" && playingInfo.duration == 200);
 
-        // Queued songs play in the order they were added, then the list carries on where it was
+        // Queued songs play in the order they were added (and can be reordered), then the list carries on where it was
         Queue(p, list, L"q1", false);
         Queue(p, list, L"q2", false);
         Queue(p, list, L"first", true);
-        for (const wchar_t* expected : {L"first", L"q1", L"q2", L"c", L"d"}) {
+        CHECK(p.Queue().MoveAt(2, 1));  // order is now: first, q2, q1
+        for (const wchar_t* expected : {L"first", L"q2", L"q1", L"c", L"d"}) {
             SongEnds(p);
             CHECK(g_playing == expected);
         }
         SongEnds(p);
-        CHECK(p.GetState() == 0);
+        TrackItem stoppedInfo;
+        CHECK(p.State() == midnight::PlayerState::Stopped && !p.CurrentTrackInfo(stoppedInfo));
         p.TogglePlay();
         CHECK(g_playing == L"d");
         p.SetRepeat(true);
@@ -406,7 +381,7 @@ int main()
         Queue(p, list, L"late", true);
         p.RefreshNext();
         CHECK(g_next == L"late");
-        list->Delete2(p.current()->index + 1);
+        list->RemoveAt(p.current()->index + 1);
         p.RefreshNext();
         CHECK(g_next == L"b");
         p.OnAudio((WPARAM)AudioEvent::Advanced, g_serial - 1);  // about an older song
@@ -423,15 +398,15 @@ int main()
     {
         FreshStart(dir);
         Player p(dir);  // songs that are gone are skipped; a list with none left stops instead of going round forever
-        IAIMPPlaylist* list = Fill(p, L"Gone", {L"missing1", L"missing2", L"x", L"missing3"});
+        Playlist* list = Fill(p, L"Gone", {L"missing1", L"missing2", L"x", L"missing3"});
         PlayIndex(p, list, 0);
         CHECK(g_playing == L"x");
         SongEnds(p);
-        CHECK(p.GetState() == 0);
+        CHECK(p.State() == midnight::PlayerState::Stopped);
         list = Fill(p, L"All gone", {L"missing1", L"missing2"});
         p.SetRepeat(true);
         PlayIndex(p, list, 0);
-        CHECK(p.GetState() == 0);
+        CHECK(p.State() == midnight::PlayerState::Stopped);
         p.SetRepeat(false);
     }
     {
@@ -440,7 +415,7 @@ int main()
         std::vector<std::wstring> songs;
         for (int i = 0; i < 40; ++i)
             songs.push_back(L"s" + std::to_wstring(i));
-        IAIMPPlaylist* list = Fill(p, L"Long", songs);
+        Playlist* list = Fill(p, L"Long", songs);
         PlayIndex(p, list, 5);
         p.SetShuffle(true);
         std::set<std::wstring> heard{g_playing};
@@ -450,22 +425,17 @@ int main()
         }
         CHECK(heard.size() == 40);  // every song once
         p.SetShuffle(false);
-        auto* raw = static_cast<Playlist*>(list);
         bool ordered = true;
         for (int i = 0; i < 40; ++i)
-            ordered = ordered && raw->items[i]->path == songs[i];
+            ordered = ordered && list->items[i]->path == songs[i];
         CHECK(ordered);
 
         // Refilling the list that is playing, as Midnight does when a playlist is started again
         p.SetShuffle(true);
-        list->DeleteAll();
-        for (const wchar_t* song : {L"n0", L"n1", L"n2"}) {
-            IAIMPString* path = NewString(song);
-            list->Add(path, 0, -1);
-            path->Release();
-        }
+        list->Clear();
+        list->AddList({L"n0", L"n1", L"n2"});
         PlayIndex(p, list, 2);
-        CHECK(g_playing == L"n2" && raw->shuffled && raw->items[0]->path == L"n2");
+        CHECK(g_playing == L"n2" && list->shuffled && list->items[0]->path == L"n2");
         g_position = 42;
         p.settings.bands[3] = 4.0f;
         p.settings.levelling = false;
@@ -478,18 +448,76 @@ int main()
         Player p(dir);  // the next run starts paused on the same song, and opens it only when Play is pressed
         g_playing.clear();
         g_state = 0;
-        double at = 0;
-        p.GetPosition(&at);
-        CHECK(p.current() && p.current()->path == L"n2" && at == 42 && p.GetState() == 1 && g_playing.empty());
-        CHECK(p.settings.bands[3] == 4.0f && !p.settings.levelling && p.settings.volume == 0.5f && p.settings.shuffle);
+        double at = p.Position();
+        CHECK(p.current() && p.current()->path == L"n2" && at == 42 && p.State() == midnight::PlayerState::Paused && g_playing.empty());
+        CHECK(p.settings.bands[3] == 4.0f && !p.settings.levelling && p.Volume() == 0.5f && p.settings.shuffle);
         CHECK(p.settings.visualizerSync == -40);
         CHECK(p.settings.exclusive);
         p.ApplySettings();
         CHECK(g_exclusive);
         p.TogglePlay();
-        CHECK(g_playing == L"n2" && g_position == 42 && p.GetState() == 2);
+        CHECK(g_playing == L"n2" && g_position == 42 && p.State() == midnight::PlayerState::Playing);
         p.Next();
         CHECK(g_playing == L"n0" || g_playing == L"n1");
+    }
+    {
+        FreshStart(dir);
+        Player p(dir);
+        midnight::PlayerHost* host = &p;
+        std::vector<std::pair<midnight::PlayerEvent, int>> events;
+        p.onEvent = [&](midnight::PlayerEvent e, int param) { events.push_back({e, param}); };
+
+        Playlist* list = Fill(p, L"Events", {L"a", L"b"});
+        PlayIndex(p, list, 0);
+        CHECK(!events.empty() && events[0].first == midnight::PlayerEvent::StreamStart);
+        CHECK(events.back().first == midnight::PlayerEvent::StateChanged &&
+              events.back().second == (int)midnight::PlayerState::Playing);
+
+        events.clear();
+        p.Tick();
+        CHECK(events.size() == 1 && events[0].first == midnight::PlayerEvent::PositionTick);
+
+        events.clear();
+        CHECK(host->SetPosition(12.0));
+        CHECK(events.size() == 1 && events[0].first == midnight::PlayerEvent::Seeked);
+
+        events.clear();
+        p.TagsReady();
+        CHECK(events.size() == 2 &&
+              events[0].first == midnight::PlayerEvent::TrackInfoChanged &&
+              events[1].first == midnight::PlayerEvent::QueueChanged);
+
+        events.clear();
+        host->SetCrossfade(true);
+        host->SetEqualizer(true);
+        CHECK(host->Crossfade() && host->Equalizer());
+        host->TogglePlay();
+        CHECK(events.size() == 1 &&
+              events[0].first == midnight::PlayerEvent::StateChanged &&
+              events[0].second == (int)midnight::PlayerState::Paused);
+
+        events.clear();
+        host->Stop();
+        CHECK(events.size() == 2 &&
+              events[0].first == midnight::PlayerEvent::StreamEnd &&
+              events[0].second == (midnight::kStreamEndOfPlaylist | midnight::kStreamEndOfQueue) &&
+              events[1].first == midnight::PlayerEvent::StateChanged &&
+              events[1].second == (int)midnight::PlayerState::Stopped);
+
+        CHECK(host->PlayItem(list->Item(0)));
+        CHECK(host->Pause());
+        p.Save();
+    }
+    {
+        Player p(dir);
+        std::vector<midnight::PlayerEvent> events;
+        p.onEvent = [&](midnight::PlayerEvent e, int) { events.push_back(e); };
+        CHECK(p.State() == midnight::PlayerState::Paused);
+        p.TogglePlay();
+        CHECK(p.State() == midnight::PlayerState::Playing);
+        CHECK(events.size() >= 2 &&
+              events[0] == midnight::PlayerEvent::StreamStartSubtrack &&
+              events[1] == midnight::PlayerEvent::StateChanged);
     }
     DeleteFileW((dir + L"\\app_state.tsv").c_str());
     RemoveDirectoryW(dir.c_str());

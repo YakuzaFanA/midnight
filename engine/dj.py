@@ -401,7 +401,7 @@ def learn_ahead(store, data_dir, after_path, learn=None):
         except OSError:
             pass
 
-# The next session's opening, recorded when the DJ is turned off or AIMP closes, so pressing DJ speaks at once
+# The next session's opening, recorded when the DJ is turned off or Midnight closes, so pressing DJ speaks at once
 OPENING_FILE = 'dj_opening.json'
 OPENING_AUDIO = 'dj_opening.wav'
 PREPARE_LOCK = 'dj_preparing'
@@ -555,7 +555,7 @@ def _parse_args(argv):
 
 def main():
     if '--release' in sys.argv[1:]:
-        # The DJ was turned off or AIMP is closing: record the next session's opening and the intros of its first
+        # The DJ was turned off or Midnight is closing: record the next session's opening and the intros of its first
         # songs (so skipping right after pressing DJ still finds one ready), then the voice frees the graphics card on
         # its own shortly after its last line
         folder = sync.data_dir()

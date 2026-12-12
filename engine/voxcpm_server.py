@@ -24,7 +24,7 @@ PARK_AFTER = 20   # seconds after the last line before the model goes back to RA
 # seconds without a line before the voice exits: RAM is plentiful, the graphics card is not
 IDLE_EXIT = 90 if DEVICE == 'cuda' else 1800
 IDLE_EXIT_DJ_OFF = 20
-CPU_THREADS = 8   # of 20 cores, so AIMP and the rest of the computer stay quick while lines are recorded
+CPU_THREADS = 8   # of 20 cores, so Midnight and the rest of the computer stay quick while lines are recorded
 
 
 def vox_clip():

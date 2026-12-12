@@ -4855,9 +4855,6 @@ bool View::Click(int x, int y, Action* action)
                 *action = {Action::RemoveMusicFolder, -1, hit.action.track, -1};
             }
             break;
-        case Nav::OpenAimpSettings:
-            *action = {Action::OpenAimpSettings};
-            break;
         case Nav::DragSetting:
             drag_ = Drag::Setting;
             drag_setting_ = hit.action.track;
@@ -7723,7 +7720,7 @@ struct Painter {
         }
         v.setting_equalizer_rect_ = SettingToggleRow(
             L"Equalizer", !effects ? L"Paused in exclusive mode" :
-            v.settings_.ownPlayer ? L"Shape the sound with the sliders below" : L"Use AIMP equalizer settings",
+            v.settings_.ownPlayer ? L"Shape the sound with the sliders below" : L"Use player equalizer settings",
             v.settings_.equalizer, effects, View::Nav::ToggleEqualizer, {Action::ToggleEqualizer}, panelW);
         if (v.settings_.ownPlayer)
             EqualizerCard(panelW, effects);
@@ -7813,18 +7810,6 @@ struct Painter {
                              View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
             return;
         }
-
-        SettingsSectionLabel(L"Audio player");
-        RECT aimpCard = Rc((float)x0, (float)y, panelW, 64.0f);
-        RectF aimpF = F(aimpCard);
-        Fill(aimpF, t.surface2, 8.0f);
-        Text(L"Player settings", 14.0f, true, t.text, RectF(aimpF.X + 16.0f, aimpF.Y + 12.0f, panelW - 210.0f, 20.0f),
-             StringAlignmentNear, StringAlignmentCenter);
-        Text(L"Output devices, hotkeys, and player options", 13.0f, false, t.subtext,
-             RectF(aimpF.X + 16.0f, aimpF.Y + 34.0f, panelW - 210.0f, 18.0f), StringAlignmentNear, StringAlignmentCenter);
-        v.setting_aimp_rect_ = ActionPill(L"Open settings", aimpF.GetRight() - 176.0f, aimpF.Y + 16.0f, 160.0f, 32.0f,
-                                          View::Nav::OpenAimpSettings, {Action::OpenAimpSettings});
-        y += 72;
     }
 
     void VisualizerPage()
@@ -8401,7 +8386,7 @@ struct Painter {
             DrawSlider((float)seekLeft, (float)(seekRight - seekLeft), (float)seekCy, frac, t.accent, seekActive, canSeek);
             if (canSeek)
                 AddHit(seekRc, true, View::Nav::Seek, {Action::Seek}, false);
-            // Bars of the sound stand on both ends of the seek bar; AIMP does not tell its plugins what it is playing
+            // Bars of the sound stand on both ends of the seek bar only with the built-in player
             if (v.settings_.ownPlayer && v.settings_.visualizer) {
                 const int w = 52, tall = seekLeft + w < shuffleRc.left ? 40 : 14;  // low where the buttons are above them
                 v.spectrum_rects_[0] = {seekLeft + 2, seekCy - 2 - tall, seekLeft + 2 + w, seekCy - 2};
@@ -9533,7 +9518,7 @@ void View::Paint(HDC dc, int width, int height)
             library_liked_rect_ = library_songs_rect_ = shuffle_rect_ = prev_rect_ = play_rect_ = next_rect_ = repeat_rect_ =
                 seek_rect_ = volume_rect_ = heart_btn_rect_ = search_rect_ = search_caret_rect_ = avatar_rect_ =
                     settings_btn_rect_ = setting_crossfade_rect_ = setting_equalizer_rect_ = setting_exclusive_rect_ = setting_dj_rect_ =
-                        setting_animations_rect_ = setting_discord_rect_ = setting_visualizer_rect_ = setting_online_rect_ = setting_add_folder_rect_ = setting_aimp_rect_ =
+                        setting_animations_rect_ = setting_discord_rect_ = setting_visualizer_rect_ = setting_online_rect_ = setting_add_folder_rect_ =
                             setting_fade_rect_ = setting_sync_rect_ =
                             add_songs_rect_ = add_folder_rect_ = home_add_rect_ = dj_btn_rect_ = dj_back_rect_ = dj_next_rect_ = dj_off_rect_ =
                                 right_panel_rect_ = now_view_rect_ = now_view_btn_rect_ = now_view_close_rect_ =
@@ -9571,8 +9556,8 @@ void View::Paint(HDC dc, int width, int height)
         LayoutConnectItems();
 
     // The frame is drawn into a DIB and copied with GDI's BitBlt: unlike a GDI+ DrawImage, BitBlt follows the scale
-    // AIMP puts on the canvas at 125% or 150% display scaling, so the picture lines up with the mouse positions AIMP
-    // reports (they were off-centre with GDI+)
+    // Windows puts on the canvas at 125% or 150% display scaling, so the picture lines up with the mouse positions
+    // (they were off-centre with GDI+)
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
     void* bits = nullptr;

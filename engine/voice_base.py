@@ -104,7 +104,7 @@ def load_settings():
 
 
 def save_settings(values):
-    """Writes voice.json (used by both tuners); the voice reads it on its next line."""
+    """Writes voice.json; the voice reads it on its next line."""
     path = settings_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = path + '.tmp'
@@ -602,7 +602,7 @@ def serve(make_voice):
 
 
 def run_in_background_priority():
-    """Below-normal CPU priority, so making voices can never make AIMP's playback stutter."""
+    """Below-normal CPU priority, so making voices can never make Midnight's playback stutter."""
     if os.name == 'nt':
         import ctypes
         kernel32 = ctypes.windll.kernel32

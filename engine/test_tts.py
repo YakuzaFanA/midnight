@@ -363,14 +363,6 @@ class BroadcastSettings(unittest.TestCase):
         self.assertEqual((s.DEFAULTS['warmth'], s.DEFAULTS['compression']), (3.0, 2.5))
         self.assertEqual((s.LIMITS['warmth'], s.LIMITS['compression']), ((0.0, 6.0), (1.0, 4.0)))
 
-    def test_both_tuners_offer_the_new_dials(self):
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')
-        for name in ('voice_tuner.py', 'voice_tuner_web.py'):
-            with open(os.path.join(root, name), encoding='utf-8') as f:
-                text = f.read()
-            self.assertIn("'warmth'", text)
-            self.assertIn("'compression'", text)
-
 
 class ParkedVoice(unittest.TestCase):
     """VoxCPM2 waits in RAM and borrows the graphics card only to record."""

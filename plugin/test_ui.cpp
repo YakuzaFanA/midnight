@@ -1887,14 +1887,14 @@ int main(int argc, char** argv)
             auto scriptOnly = [](const std::wstring& p) { return p.find(L"_server.py") != std::wstring::npos; };
             auto sesameOnly = [](const std::wstring& p) { return p.find(L"sesame") != std::wstring::npos || p.find(L".venv-csm") != std::wstring::npos; };
             auto noVoxcpm = [](const std::wstring& p) { return p.find(L"voxcpm") == std::wstring::npos; };
-            std::wstring cmd = VoiceServerCommand(L"C:\\App\\engine", both);
-            CHECK(cmd == L"\"C:\\App\\engine\\..\\tts-local\\.venv-voxcpm\\Scripts\\python.exe\" \"C:\\App\\engine\\voxcpm_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\App\\engine", noVoxcpm) ==
-                  L"\"C:\\App\\engine\\..\\tts-local\\.venv-cb\\Scripts\\python.exe\" \"C:\\App\\engine\\turbo_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\App\\engine", sesameOnly) ==
-                  L"\"C:\\App\\engine\\..\\tts-local\\.venv-csm\\Scripts\\python.exe\" \"C:\\App\\engine\\sesame_server.py\"");
-            CHECK(VoiceServerCommand(L"C:\\App\\engine", none).empty());
-            CHECK(VoiceServerCommand(L"C:\\App\\engine", scriptOnly).empty());
+            std::wstring cmd = VoiceServerCommand(L"C:\\Users\\Me\\midnight\\engine", both);
+            CHECK(cmd == L"\"C:\\Users\\Me\\midnight\\engine\\..\\tts-local\\.venv-voxcpm\\Scripts\\python.exe\" \"C:\\Users\\Me\\midnight\\engine\\voxcpm_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\midnight\\engine", noVoxcpm) ==
+                  L"\"C:\\Users\\Me\\midnight\\engine\\..\\tts-local\\.venv-cb\\Scripts\\python.exe\" \"C:\\Users\\Me\\midnight\\engine\\turbo_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\midnight\\engine", sesameOnly) ==
+                  L"\"C:\\Users\\Me\\midnight\\engine\\..\\tts-local\\.venv-csm\\Scripts\\python.exe\" \"C:\\Users\\Me\\midnight\\engine\\sesame_server.py\"");
+            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\midnight\\engine", none).empty());
+            CHECK(VoiceServerCommand(L"C:\\Users\\Me\\midnight\\engine", scriptOnly).empty());
             CHECK(VoiceServerCommand(L"", both).empty());
         }
 
@@ -2848,7 +2848,7 @@ int main(int argc, char** argv)
         }
     }
 
-    // Settings tab: sidebar nav, music_dirs.txt persistence, toggles (crossfade, equalizer, DJ, animations), folder remove, full AIMP settings
+    // Settings tab: sidebar nav, music_dirs.txt persistence, toggles (crossfade, equalizer, DJ, animations), folder remove
     {
         std::wstring dirsPath = folder + L"\\music_dirs.txt";
         DeleteFileW(dirsPath.c_str());
@@ -2950,16 +2950,7 @@ int main(int argc, char** argv)
         CHECK(a.type == Action::RemoveMusicFolder && a.track == 0);
         CHECK(sv.settings().musicDirs.size() == 1 && sv.settings().musicDirs[0] == L"D:\\Flac");
 
-        // Scroll down and click Open full AIMP settings button
-        sv.MouseMove(500, 300);
-        sv.Wheel(-400);  // may already be at the bottom after the folder scroll above
-        Render(sv, folder + L"\\settings_after_remove.png");
-        RECT aimpRc = sv.setting_aimp_rect();
-        CHECK(!IsRectEmpty(&aimpRc));
-        CHECK(sv.Click((aimpRc.left + aimpRc.right) / 2, (aimpRc.top + aimpRc.bottom) / 2, &a));
-        CHECK(a.type == Action::OpenAimpSettings);
-
-        // As its own app, Midnight has the sound settings itself and nothing points at AIMP
+        // As its own app, Midnight controls the sound settings directly
         SettingsState own = sv.settings();
         own.ownPlayer = true;
         own.equalizer = true;
@@ -3005,7 +2996,6 @@ int main(int argc, char** argv)
         }
         sv.Wheel(-4000);
         Render(sv, folder + L"\\settings_own_bottom.png");
-        CHECK(IsRectEmpty(&sv.setting_aimp_rect()));
         {
             // The visualizer's switch, in Midnight's own app
             RECT vr = sv.setting_visualizer_rect();
@@ -3039,7 +3029,7 @@ int main(int argc, char** argv)
             sv.SetSettings(off);
         }
 
-        // The small visualizer stands on both ends of the seek bar, also in the smallest window, and not inside AIMP
+        // The small visualizer stands on both ends of the seek bar, also in the smallest window, with ownPlayer on
         for (int width : {760, W}) {
             Render(sv, folder + L"\\spectrum.png", width, H);
             RECT left = sv.spectrum_left_rect(), right = sv.spectrum_right_rect(), seek = sv.seek_rect();
