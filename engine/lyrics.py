@@ -31,7 +31,9 @@ API = 'https://lrclib.net/api/'
 USER_AGENT = 'MidnightDJ/0.1 (local music player)'
 GAP = 1.0                    # seconds between LRCLIB requests when filling the library
 DURATION_SLACK = 2.0         # a search result must be this close in length to be the same recording (a radio edit or live take is further off)
-TIMED = re.compile(r'^\s*\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]', re.M)
+LRC_TIME = re.compile(r'\[([0-9]{1,3}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\][ \t]*')
+TIMED = re.compile(r'^\s*' + LRC_TIME.pattern, re.M)
+LRC_OFFSET = re.compile(r'\[offset:[ \t]*([+-]?[0-9]+)[ \t]*\]', re.I)
 # "(Remix)", "- 2012 Remastered", "[Demo]", "(feat. X)": dropped for a second, looser search
 SUBTITLE = re.compile(r'\s+-[^-]+-\s*$')            # "FIRST LUCK -初めての幸運-"
 ARTISTS = re.compile(r'\s*(?:;|,|&|\bfeat\.?|\bft\.)\s*', re.I)   # "Katy Perry;Snoop Dogg": the first one alone
@@ -45,6 +47,31 @@ def folder_of(data_dir):
 def is_timed(text):
     """True for LRC lyrics (lines starting with [mm:ss.xx])."""
     return len(TIMED.findall(text or '')) >= 3
+
+
+def fits_duration(text, duration):
+    if not (duration and duration > 0 and is_timed(text)):
+        return True
+    last_ms = -1
+    offset_ms = 0
+    for line in text.lstrip('\ufeff').splitlines():
+        line = line.lstrip(' \t')
+        offset = LRC_OFFSET.match(line)
+        if offset:
+            try:
+                value = int(offset[1])
+            except ValueError:
+                continue
+            if -2147483648 <= value <= 2147483647:
+                offset_ms = value
+            continue
+        pos = 0
+        while (stamp := LRC_TIME.match(line, pos)) and int(stamp[2]) < 60:
+            minutes, seconds, fraction = stamp.groups()
+            ms = (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or '').ljust(3, '0'))
+            last_ms = max(last_ms, ms)
+            pos = stamp.end()
+    return last_ms < 0 or last_ms + offset_ms <= (duration + 5) * 1000
 
 
 def read_index(data_dir):
@@ -192,16 +219,19 @@ def find(data_dir, track, fetch=lrclib, probe=embedded, now=None):
     misses = read_json(misses_path)
     if path in misses and now - misses[path] < RETRY_DAYS * 86400:
         return None
+    duration = track.get('duration')
     text = probe(path)
+    if not fits_duration(text, duration):
+        text = None
     failed = False
     if not text or not sings_title(text, track.get('title')):
         # Tags can hold another version's words (the explicit lyrics in a clean "Forget You"): one that sings the title wins
         try:
-            web = fetch and fetch(track.get('artist'), track.get('title'), track.get('album'), track.get('duration'))
+            web = fetch and fetch(track.get('artist'), track.get('title'), track.get('album'), duration)
         except FetchError:
             web = None
             failed = True
-        if web and (not text or sings_title(web, track.get('title'))):
+        if web and fits_duration(web, duration) and (not text or sings_title(web, track.get('title'))):
             text = web
     if text:
         return save(data_dir, path, text)
@@ -269,7 +299,8 @@ def recheck(data_dir, tracks, fetch=lrclib, gap=GAP):
             fetched = fetch(track.get('artist'), track.get('title'), track.get('album'), track.get('duration'))
         except FetchError:
             fetched = None
-        if fetched and sings_title(fetched, track['title']) and fetched.strip() != text.strip():
+        if (fetched and fits_duration(fetched, track.get('duration'))
+                and sings_title(fetched, track['title']) and fetched.strip() != text.strip()):
             new_file = save(data_dir, song, fetched)
             if os.path.normcase(new_file) != os.path.normcase(file):
                 os.remove(file)

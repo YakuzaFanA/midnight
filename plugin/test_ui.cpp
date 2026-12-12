@@ -12,6 +12,7 @@ using std::min;
 
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <cstdint>
 #include <cstdio>
@@ -145,6 +146,64 @@ int main(int argc, char** argv)
     View::animations_enabled = false;  // the layout and click tests below expect screens to change at once; animations have their own tests at the end
 
     {
+        View view;
+        std::vector<TrackItem> tracks;
+        for (const wchar_t* title : {L"2-1", L"untagged A", L"1-2 A", L"1-1", L"1-2 B", L"untagged B"}) {
+            TrackItem track = TrackFromPath(std::wstring(L"C:\\AlbumTest\\") + title + L".mp3");
+            track.title = title;
+            track.album = L"Album";
+            tracks.push_back(std::move(track));
+        }
+        view.SetLibrary({{{L"Playlist", L"user", tracks}}});
+        const std::vector<unsigned> numbers{1, 0, 2, 1, 2, 0};
+        bool ready = false;
+        view.readAlbumTags = [&](TrackItem& track) {
+            if (!ready)
+                return false;
+            for (size_t i = 0; i < tracks.size(); ++i) {
+                if (track.path == tracks[i].path) {
+                    track.trackNumber = numbers[i];
+                    track.discNumber = i == 0 || i == 1 ? 2 : (i == 3 ? 0 : 1);
+                    return true;
+                }
+            }
+            return false;
+        };
+        view.OpenAlbumPage(L"Album");
+        RenderPixels(view, 1024, 768);
+        const RECT play = view.playlist_play_rect();
+        Action action;
+        view.Click((play.left + play.right) / 2, (play.top + play.bottom) / 2, &action);
+        CHECK(action.type == Action::PlayList && action.list == View::kAlbumList && action.track == 0);
+        PlaylistItem album;
+        CHECK(view.ResolvePlaylist(action.list, &album) == &album);
+        CHECK(album.albumTagsPending);
+        int rowX = 0, rowY = 0;
+        CHECK(Find(view, &rowX, &rowY, [](View& v, int x, int y) {
+            Action hit;
+            return v.DoubleClick(x, y, &hit) && hit.type == Action::PlayTrack &&
+                   hit.list == View::kAlbumList && hit.track == 0;
+        }));
+        ready = true;
+        RenderPixels(view, 1024, 768);
+        CHECK(view.ResolvePlaylist(action.list, &album) == &album);
+        CHECK(!album.albumTagsPending);
+        Action select;
+        view.KeyDown(VK_RETURN, &select);
+        CHECK(select.type == Action::PlayTrack && select.path == tracks.front().path);
+        view.DoubleClick(rowX, rowY, &select);
+        CHECK(select.type == Action::PlayTrack && select.path == tracks[3].path);
+        const std::vector<size_t> expected{3, 2, 4, 0, 1, 5};
+        CHECK(album.tracks.size() == expected.size());
+        const PlaylistItem* playlist = view.ResolvePlaylist(0, nullptr);
+        CHECK(playlist && playlist->tracks.size() == tracks.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            CHECK(album.tracks[i].path == tracks[expected[i]].path);
+            CHECK(playlist->tracks[i].path == tracks[i].path);
+        }
+    }
+
+    {
         std::string path = __FILE__;
         std::ifstream source(path.substr(0, path.find_last_of("/\\") + 1) + "ui_view.cpp");
         CHECK(source.is_open());
@@ -155,6 +214,66 @@ int main(int argc, char** argv)
         CHECK(paint.find("Graphics g(&bitmap)") < paint.find("p.MiniPlayer(mouse)") &&
               paint.find("p.MiniPlayer(mouse)") < paint.find("BitBlt(dc,") &&
               paint.find("BitBlt(dc,") != std::string::npos);
+        CHECK(paint.find("CreateDIBSection") == std::string::npos &&
+              paint.find("CreateCompatibleDC") == std::string::npos);
+
+        std::ifstream host(path.substr(0, path.find_last_of("/\\") + 1) + "ui_host.cpp");
+        CHECK(host.is_open());
+        std::string hostSource((std::istreambuf_iterator<char>(host)), {});
+        const auto statsStart = hostSource.find("void HomeWindow::StartStats(");
+        CHECK(statsStart != std::string::npos);
+        if (statsStart != std::string::npos) {
+            const auto stats = hostSource.substr(statsStart, hostSource.find("\n}", statsStart) - statsStart);
+            CHECK(stats.find("engine_path.txt") != std::string::npos && stats.find("stats.py --period") != std::string::npos);
+            CHECK(stats.find("CreateProcessW") != std::string::npos && stats.find("CREATE_NO_WINDOW") != std::string::npos);
+            CHECK(stats.find("WaitForSingleObject") == std::string::npos && stats.find("ReadFile(") == std::string::npos);
+        }
+        const auto logStart = hostSource.find("std::ofstream OpenUiLog(");
+        CHECK(logStart != std::string::npos);
+        if (logStart != std::string::npos) {
+            const auto log = hostSource.substr(logStart, hostSource.find("\n}", logStart) - logStart);
+            CHECK(log.find("> 1024 * 1024") < log.find("MOVEFILE_REPLACE_EXISTING") &&
+                  log.find("MOVEFILE_REPLACE_EXISTING") < log.find("std::ios::app") &&
+                  log.find("std::ios::app") != std::string::npos);
+        }
+        int writers = 0;
+        for (size_t at = 0; (at = hostSource.find("OpenUiLog(dir_)", at)) != std::string::npos; ++at)
+            ++writers;
+        CHECK(writers == 4);
+    }
+
+    {
+        HDC target = CreateCompatibleDC(nullptr);
+        HBITMAP bitmap = CreateBitmap(400, 150, 1, 32, nullptr);
+        HGDIOBJ previous = SelectObject(target, bitmap);
+        CHECK(previous != nullptr);
+        const auto gdiObjects = [] { return GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS); };
+        View mini;
+        mini.SetMiniPlayerOpen(true);
+        mini.PaintMiniPlayer(target, 352, 112, {});
+        mini.SetMiniPlayerOpen(false);
+        const DWORD baseline = gdiObjects();
+        CHECK(baseline > 0);
+        mini.SetMiniPlayerOpen(true);
+        mini.PaintMiniPlayer(target, 352, 112, {});
+        CHECK(gdiObjects() == baseline + 2);
+        for (int i = 0; i < 4; ++i)
+            mini.PaintMiniPlayer(target, 352, 112, {164, 72});
+        CHECK(gdiObjects() == baseline + 2);
+        mini.PaintMiniPlayer(target, 400, 150, {});
+        CHECK(gdiObjects() == baseline + 2);
+        CHECK(GetPixel(target, 399, 149) == RGB(mini.theme.surface.r, mini.theme.surface.g, mini.theme.surface.b));
+        mini.SetMiniPlayerOpen(false);
+        CHECK(gdiObjects() == baseline);
+        {
+            View closing;
+            closing.PaintMiniPlayer(target, 352, 112, {});
+            CHECK(gdiObjects() == baseline + 2);
+        }
+        CHECK(gdiObjects() == baseline);
+        SelectObject(target, previous);
+        DeleteObject(bitmap);
+        DeleteDC(target);
     }
 
     View view;
@@ -2893,7 +3012,12 @@ int main(int argc, char** argv)
         Action a;
         CHECK(sv.Click((mbtn.left + mbtn.right) / 2, (mbtn.top + mbtn.bottom) / 2, &a) && sv.menu_open());
         RECT mmr = sv.menu_rect();
+        // the last row is "Your music stats", the one above it Settings
         CHECK(sv.Click((mmr.left + mmr.right) / 2, mmr.bottom - 6 - 17, &a));
+        CHECK(a.type == Action::LoadStats && sv.page() == View::Page::Stats && !sv.menu_open());
+        CHECK(sv.Click((mbtn.left + mbtn.right) / 2, (mbtn.top + mbtn.bottom) / 2, &a) && sv.menu_open());
+        mmr = sv.menu_rect();
+        CHECK(sv.Click((mmr.left + mmr.right) / 2, mmr.bottom - 6 - 17 - 34, &a));
         CHECK(a.type == Action::OpenSettings && sv.page() == View::Page::Settings);
         Render(sv, folder + L"\\settings.png");
         CHECK(sv.content_height() > 200);
@@ -3079,6 +3203,27 @@ int main(int argc, char** argv)
                     steelPixels += ((((uint32_t*)bits)[(size_t)y * W + x]) & 0xFFFFFF) == steel;
             CHECK(steelPixels > 20);
             CHECK(sv.theme.bars.r == 111 && sv.theme.bars.g == 134 && sv.theme.bars.b == 166);
+            {
+                // The seek ball, hovered near the start of a song, sits under the bars: they must not cut a box out of it
+                sv.SetNowPlaying({L"C:\\Suite\\dolphins.flac", L"Dolphins in the Sky", L"Kingo Hamada", 1.0, 245.0, 0, 0.72f});
+                sv.SetSpectrum(full);
+                sv.Paint(dc, W, H);
+                RECT seekRc = sv.seek_rect();
+                const int ballX = seekRc.left + (int)((seekRc.right - seekRc.left) * (1.0 / 245.0));
+                const int ballY = (seekRc.top + seekRc.bottom) / 2;
+                Action hoverAction;
+                sv.MouseMove(ballX, ballY, &hoverAction);
+                sv.Paint(dc, W, H);
+                sv.PaintSpectrum(dc);
+                GdiFlush();
+                const uint32_t ballColor = (uint32_t)sv.theme.text.r << 16 | sv.theme.text.g << 8 | sv.theme.text.b;
+                int ballPixels = 0;
+                for (int y = ballY - 5; y <= ballY + 5; ++y)
+                    for (int x = ballX - 5; x <= ballX + 5; ++x)
+                        ballPixels += ((((uint32_t*)bits)[(size_t)y * W + x]) & 0xFFFFFF) == ballColor;
+                CHECK(ballPixels > 60);  // a 12 px ball is about 113 px; a box cut out of it leaves far fewer
+                sv.MouseMove(0, 0, &hoverAction);
+            }
             {
                 // Music that only drives its bands to 0.6 still fills the bars: they are stretched to the recent loudest hit
                 while (sv.SetSpectrum({}))
@@ -3484,6 +3629,60 @@ int main(int argc, char** argv)
             RECT again = pv.phone_sync_action_rect();
             CHECK(!!IsRectEmpty(&again) == (step == PhoneSyncState::Starting || step == PhoneSyncState::Ready));
         }
+    }
+
+    // Listening stats uses the all-time play count even when the selected period has very few plays.
+    {
+        View sv;
+        RenderPixels(sv);
+        const RECT stats = sv.stats_btn_rect();
+        CHECK(stats.left > sv.search_rect().right && stats.right < sv.avatar_rect().left);
+        CHECK(stats.top == sv.search_rect().top && stats.bottom - stats.top == 40 && stats.right - stats.left > 40);
+        RenderPixels(sv, 510, H);
+        const RECT compact = sv.stats_btn_rect();
+        CHECK(compact.left > sv.search_rect().right && compact.right < sv.avatar_rect().left);
+        CHECK(compact.bottom - compact.top == 40 && compact.right - compact.left == 40);
+        const auto center = [](RECT r) { return POINT{(r.left + r.right) / 2, (r.top + r.bottom) / 2}; };
+        Action action;
+        POINT p = center(compact);
+        CHECK(sv.Click(p.x, p.y, &action) && sv.page() == View::Page::Stats && action.type == Action::LoadStats);
+        CHECK(sv.stats_period() == 0);
+
+        const std::string rows = "artist\t2\tM\xc3\xad" "ra Vale\r\nsong\t2\tSlow Rain\r\ngenre\t2\tambient\r\n";
+        CHECK(!ParseListeningStats("summary\t10\tbad\t2\t1\t1\n", sv.stats));
+        CHECK(!ParseListeningStats("summary\t10\t72.5\t2\t1\t1\nartist\t2\t\n", sv.stats));
+        CHECK(ParseListeningStats("summary\t9\t72.5\t2\t1\t1\r\n" + rows, sv.stats));
+        CHECK(sv.stats.step == ListeningStats::Ready && sv.stats.allPlays == 9 && sv.stats.minutes == 72.5);
+        CHECK(sv.stats.rankings[0].size() == 1 && sv.stats.rankings[0][0].name == L"M\u00edra Vale");
+        auto empty = RenderPixels(sv);
+        CHECK(!IsRectEmpty(&sv.stats_empty_rect()));
+        sv.stats.rankings = {};
+        CHECK(empty == RenderPixels(sv));
+        Render(sv, folder + L"\\stats_empty.png");
+
+        CHECK(ParseListeningStats("summary\t10\t72.5\t2\t1\t1\n" + rows, sv.stats));
+        auto ranked = RenderPixels(sv);
+        CHECK(IsRectEmpty(&sv.stats_empty_rect()));
+        sv.stats.rankings = {};
+        CHECK(ranked != RenderPixels(sv));
+        CHECK(ParseListeningStats("summary\t10\t72.5\t2\t1\t1\n" + rows, sv.stats));
+        Render(sv, folder + L"\\stats_week.png");
+
+        for (int period : {1, 2, 3, 0}) {
+            p = center(sv.stats_tab_rects()[period]);
+            CHECK(sv.Click(p.x, p.y, &action) && action.type == Action::LoadStats);
+            CHECK(sv.page() == View::Page::Stats && sv.stats_period() == period && sv.stats.step == ListeningStats::Loading);
+            CHECK(ParseListeningStats("summary\t10\t0.0\t0\t1\t0\n", sv.stats));
+            RenderPixels(sv);
+            CHECK(IsRectEmpty(&sv.stats_empty_rect()));
+        }
+        p = center(sv.stats_tab_rects()[0]);
+        CHECK(sv.Click(p.x, p.y, &action) && action.type == Action::None);
+        p = center(sv.back_btn_rect());
+        CHECK(sv.Click(p.x, p.y, &action) && sv.page() == View::Page::Home);
+        RenderPixels(sv);
+        p = center(sv.forward_btn_rect());
+        CHECK(sv.Click(p.x, p.y, &action) && sv.page() == View::Page::Stats);
     }
 
     // Add songs / Add folder feature: extension filtering, recursive folder walk, persistence, Home/Library/Playlist buttons
@@ -5278,8 +5477,24 @@ int main(int argc, char** argv)
         CHECK(sv.home_btn_rect().right < sv.search_rect().left);
         CHECK(sv.back_btn_rect().right <= sv.forward_btn_rect().left);
         CHECK(sv.search_rect().right < sv.avatar_rect().left);
-        CHECK(sv.home_chip_rects().size() == 2);
         CHECK(sv.home_show_all_rects().size() >= 2);
+        {
+            // "Show all" must not throw the page back to the top
+            View scrolled = sv;
+            Render(scrolled, folder + L"\\home_before_show_all.png", 1280, 800);
+            scrolled.Wheel(-300);
+            Render(scrolled, folder + L"\\home_before_show_all.png", 1280, 800);
+            int before = scrolled.scroll();
+            CHECK(before > 0);
+            if (!scrolled.home_show_all_rects().empty()) {
+                RECT link = scrolled.home_show_all_rects()[0];
+                Action none;
+                CHECK(scrolled.Click((link.left + link.right) / 2, (link.top + link.bottom) / 2, &none));
+                CHECK(scrolled.expanded_shelf() >= 0);
+                Render(scrolled, folder + L"\\home_after_show_all.png", 1280, 800);
+                CHECK(scrolled.scroll() == before);
+            }
+        }
         CHECK(sv.library_chip_rects().size() == 4);
         CHECK(!IsRectEmpty(&sv.library_sort_rect()) && !IsRectEmpty(&sv.library_search_btn_rect()));
         // Check zero Ember on default avatar circle

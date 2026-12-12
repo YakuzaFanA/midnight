@@ -41,9 +41,34 @@ class LyricsTest(unittest.TestCase):
         self.assertEqual(again, file)
 
     def test_embedded_lyrics_win_and_plain_text_is_saved_as_txt(self):
-        track = {'id': r'C:\Music\a.mp3', 'artist': 'A', 'title': 'Words'}
+        track = {'id': r'C:\Music\a.mp3', 'artist': 'A', 'title': 'Words', 'duration': 10}
         file = lyrics.find(self.dir, track, fetch=lambda *a: self.fail('fetched'), probe=lambda p: 'Just words\nno times')
         self.assertTrue(file.endswith('.txt'))
+
+    def test_late_embedded_lyrics_give_way_to_online_lyrics(self):
+        track = {'id': 'song.flac', 'title': 'dream', 'duration': 30}
+        late = TIMED + '[00:12][00:35:001] A dream\n[00:29] Last line\n'
+        file = lyrics.find(self.dir, track, fetch=lambda *a: TIMED, probe=lambda p: late)
+        with open(file, encoding='utf-8') as f:
+            self.assertEqual(f.read(), TIMED)
+
+    def test_late_online_lyrics_record_a_miss_without_saving(self):
+        track = {'id': 'song.flac', 'title': 'dream', 'duration': 30}
+        late = '[offset:+4000]\n' + TIMED
+        self.assertIsNone(lyrics.find(self.dir, track, fetch=lambda *a: late, probe=lambda p: None, now=1000))
+        self.assertEqual(lyrics.read_index(self.dir), {})
+        self.assertIsNone(lyrics.find(self.dir, track, fetch=lambda *a: self.fail('retried'),
+                                      probe=lambda p: self.fail('probed'), now=1001))
+
+    def test_timed_lyrics_that_fit_are_saved(self):
+        for i, (duration, text) in enumerate([
+            (31.46, TIMED), (26.46, TIMED), (0, TIMED), (None, TIMED), (358, TIMED),
+            (25, TIMED + '[offset:-1460]\n'), (25, TIMED + '[offset:+1000]\n[OFFSET: -1460 ]\n'),
+        ]):
+            with self.subTest(duration=duration, text=text):
+                track = {'id': f'song{i}.flac', 'title': 'dream', 'duration': duration}
+                file = lyrics.find(self.dir, track, fetch=lambda *a: self.fail('fetched'), probe=lambda p: text)
+                self.assertTrue(file.endswith('.lrc'))
 
     def test_embedded_lyrics_of_another_version_give_way_to_online_ones_that_sing_the_title(self):
         track = {'id': r'C:\Music\forget.flac', 'artist': 'CeeLo Green', 'title': 'Forget You'}

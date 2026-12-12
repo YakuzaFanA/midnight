@@ -8,6 +8,7 @@
 #include <memory>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,8 @@ struct TrackItem {
     int bpm = 0;
     int duration = 0;
     std::wstring album;
+    unsigned trackNumber = 0;
+    unsigned discNumber = 0;
 };
 
 struct PlaylistItem {
@@ -24,6 +27,7 @@ struct PlaylistItem {
     std::vector<TrackItem> tracks;
     std::wstring subtitle;
     std::wstring cover;
+    bool albumTagsPending = false;
 };
 
 struct QueueItem {
@@ -170,6 +174,7 @@ struct Action {
         SetSleepEndOfTrack,
         CancelSleepTimer,
         StartPhoneSync,
+        LoadStats,
         RescanMusic,
         OpenMiniPlayer,
         RestoreMainWindow,
@@ -231,6 +236,19 @@ struct PhoneSyncState {
     enum Step { Off, Starting, Ready, Done, Stopped, Failed } step = Off;
     std::wstring code;  // typed on the phone the first time
 };
+
+struct ListeningStats {
+    enum Step { Loading, Ready, Failed } step = Loading;
+    long long allPlays = 0, plays = 0, skips = 0, songs = 0;
+    double minutes = 0;
+    struct Row {
+        std::wstring name;
+        long long plays;
+    };
+    std::array<std::vector<Row>, 3> rankings;
+};
+
+bool ParseListeningStats(const std::string& tsv, ListeningStats& out);
 
 struct DjLine {
     long long id = 0;
@@ -422,7 +440,7 @@ private:
 
 class View {
 public:
-    enum class Page { Home, Search, Playlist, Liked, Dj, Settings, Album, Artist, Visualizer, PhoneSync };
+    enum class Page { Home, Search, Playlist, Liked, Dj, Settings, Album, Artist, Visualizer, PhoneSync, Stats };
     enum class RightPanel { None, NowPlaying, Queue, Connect };
     enum class LibraryFilter { All, Playlists, Albums, Artists, Mixes };
     enum class LibrarySort { Recents, Alphabetical };
@@ -449,6 +467,7 @@ public:
     bool IsLiked(const std::wstring& path) const;
     const std::vector<std::wstring>& likes() const { return likes_; }
     const PlaylistItem* ResolvePlaylist(int listIndex, PlaylistItem* scratch) const;
+    std::function<bool(TrackItem&)> readAlbumTags;
     int LibraryListIndex() const;
     int EnsureLibraryList();
     int AddTracksToPlaylist(int listIndex, const std::vector<TrackItem>& tracks);
@@ -528,9 +547,9 @@ public:
     void Paint(HDC dc, int width, int height);
     static constexpr int kMiniPlayerWidth = 352;
     static constexpr int kMiniPlayerHeight = 112;
-    void PaintMiniPlayer(HDC dc, POINT mouse);
+    void PaintMiniPlayer(HDC dc, int width, int height, POINT mouse);
     Action MiniPlayerHit(POINT point) const;
-    void SetMiniPlayerOpen(bool open) { mini_player_open_ = open; }
+    void SetMiniPlayerOpen(bool open);
     bool mini_player_open() const { return mini_player_open_; }
     // Navigates when a navigation item was hit; returns the action for anything the host handles. Returns true when a repaint is needed.
     bool Click(int x, int y, Action* action);
@@ -554,6 +573,7 @@ public:
     const std::wstring& current_artist() const { return current_artist_; }
     const std::wstring& current_album() const { return current_album_; }
     int content_height() const { return content_height_; }
+    int scroll() const { return scroll_; }
     int selected_list() const { return selected_list_; }
     int selected_track() const { return selected_track_; }
     bool menu_open() const { return menu_.open; }
@@ -589,7 +609,6 @@ public:
     bool TypeLibraryChar(wchar_t ch);
     bool ClearLibrarySearch();
     bool IsListSaved(int listIndex) const;
-    int home_chip() const { return home_chip_; }
     int expanded_shelf() const { return expanded_shelf_; }
     const RECT& library_collapse_rect() const { return library_collapse_rect_; }
     const RECT& library_create_rect() const { return library_create_rect_; }
@@ -601,7 +620,6 @@ public:
     const std::vector<RECT>& library_chip_rects() const { return library_chip_rects_; }
     const std::vector<RECT>& library_row_rects() const { return library_row_rects_; }
     const std::vector<RECT>& shortcut_tile_rects() const { return shortcut_tile_rects_; }
-    const std::vector<RECT>& home_chip_rects() const { return home_chip_rects_; }
     const std::vector<RECT>& home_show_all_rects() const { return home_show_all_rects_; }
     const RECT& playlist_play_rect() const { return playlist_play_rect_; }
     const RECT& playlist_shuffle_rect() const { return playlist_shuffle_rect_; }
@@ -667,6 +685,11 @@ public:
     const RECT& seek_rect() const { return seek_rect_; }
     const RECT& volume_rect() const { return volume_rect_; }
     const RECT& search_rect() const { return search_rect_; }
+    const RECT& stats_btn_rect() const { return stats_btn_rect_; }
+    const std::array<RECT, 4>& stats_tab_rects() const { return stats_tab_rects_; }
+    const RECT& stats_empty_rect() const { return stats_empty_rect_; }
+    int stats_period() const { return stats_period_; }
+    ListeningStats stats;
     const RECT& search_caret_rect() const { return search_caret_rect_; }
     const RECT& avatar_rect() const { return avatar_rect_; }
     const RECT& settings_btn_rect() const { return settings_btn_rect_; }
@@ -749,6 +772,8 @@ private:
         ProfileMenu,
         OpenSettings,
         OpenPhoneSync,
+        OpenStats,
+        SelectStatsPeriod,
         ToggleCrossfade,
         ToggleEqualizer,
         ToggleExclusive,
@@ -780,7 +805,6 @@ private:
         CloseSideView,
         OpenArtist,
         OpenAlbum,
-        HomeChip,
         ToggleShowAllShelf,
         ToggleSaveList,
         OpenPlaylistMenu,
@@ -803,6 +827,7 @@ private:
         ChangeProfilePicture,
         OpenSettings,
         OpenVisualizer,
+        OpenStats,
         NewPlaylist,
         AddSongs,
         AddSongsFolder,
@@ -989,7 +1014,6 @@ private:
     bool library_search_open_ = false;
     bool search_focused_ = false;
     std::wstring library_query_;
-    int home_chip_ = 0;       // 0 = All, 1 = Music
     int expanded_shelf_ = -1;  // -1 = none, 0..3 = shelf index expanded via Show all
     std::vector<std::wstring> unsaved_lists_;
     RECT library_collapse_rect_{};
@@ -1001,7 +1025,6 @@ private:
     std::vector<RECT> library_chip_rects_;
     std::vector<RECT> library_row_rects_;
     std::vector<RECT> shortcut_tile_rects_;
-    std::vector<RECT> home_chip_rects_;
     std::vector<RECT> home_show_all_rects_;
     RECT playlist_play_rect_{};
     RECT playlist_shuffle_rect_{};
@@ -1017,6 +1040,8 @@ private:
     RECT now_view_btn_rect_{};
     RECT now_view_close_rect_{};
     bool mini_player_open_ = false;
+    struct MiniPlayerBuffer;
+    std::shared_ptr<MiniPlayerBuffer> mini_player_buffer_;
     RECT now_view_heart_rect_{};
     RECT now_view_about_rect_{};
     RECT now_view_next_queue_rect_{};
@@ -1057,6 +1082,9 @@ private:
     RECT seek_rect_{};
     RECT volume_rect_{};
     RECT search_rect_{};
+    RECT stats_btn_rect_{}, stats_empty_rect_{};
+    std::array<RECT, 4> stats_tab_rects_{};
+    int stats_period_ = 0;
     RECT search_caret_rect_{};
     RECT avatar_rect_{};
     RECT settings_btn_rect_{};

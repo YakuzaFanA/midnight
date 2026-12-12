@@ -7,6 +7,7 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -47,6 +48,23 @@ void ReadTags(TrackItem& track)
     text(PKEY_Music_BeatsPerMinute, bpm);
     if (track.bpm <= 0)
         track.bpm = _wtoi(bpm.c_str());
+    PROPVARIANT number;
+    PropVariantInit(&number);
+    ULONG trackNumber = 0;
+    if (SUCCEEDED(store->GetValue(PKEY_Music_TrackNumber, &number)) &&
+        SUCCEEDED(PropVariantToUInt32(number, &trackNumber)))
+        track.trackNumber = trackNumber;
+    PropVariantClear(&number);
+    std::wstring disc;
+    text(PKEY_Music_PartOfSet, disc);
+    const auto start = disc.find_first_not_of(L" \t");
+    if (start != std::wstring::npos && disc[start] >= L'0' && disc[start] <= L'9') {
+        wchar_t* end = nullptr;
+        errno = 0;
+        const auto parsed = std::wcstoul(disc.c_str() + start, &end, 10);
+        if (errno != ERANGE && (!*end || *end == L'/'))
+            track.discNumber = parsed;
+    }
     PROPVARIANT length;
     PropVariantInit(&length);
     ULONGLONG ticks = 0;
@@ -306,7 +324,7 @@ TrackItem Player::Info(const std::wstring& path, bool* tagsReady)
     track.path = path;
     if (tagsReady)
         *tagsReady = true;
-    if (track.album.empty() && !path.empty()) {
+    if ((tagsReady || track.album.empty()) && !path.empty()) {
         std::lock_guard<std::mutex> lock(tagsMutex_);
         auto [tags, inserted] = fileTags_.try_emplace(key);
         if (inserted && !stopTags_) {
@@ -324,6 +342,8 @@ TrackItem Player::Info(const std::wstring& path, bool* tagsReady)
         if (track.genre.empty()) track.genre = fileTags.genre;
         if (track.bpm <= 0) track.bpm = fileTags.bpm;
         if (track.duration <= 0) track.duration = fileTags.duration;
+        track.trackNumber = fileTags.trackNumber;
+        track.discNumber = fileTags.discNumber;
     }
     if (track.title.empty())
         track.title = TrackFromPath(path).title;

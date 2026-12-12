@@ -47,18 +47,14 @@ DWORD PickExclusiveRate(DWORD nativeRate, const std::vector<DWORD>& acceptedRate
 
 namespace {
 
-// Exclusive output decisions go to %APPDATA%\Midnight\exclusive.log.
-void ExclusiveLog(const char* why, int code = 0)
+void WriteExclusiveLog(const std::wstring& path, const char* why, int code)
 {
-#ifdef MIDNIGHT_AUDIO_TEST
-    (void)why, (void)code;  // the tests must not write into the real data folder
-    return;
-#endif
-    wchar_t dir[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
-    if (!n || n >= MAX_PATH - 24)
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file) &&
+        (file.nFileSizeHigh || file.nFileSizeLow > 1024 * 1024) &&
+        !MoveFileExW(path.c_str(), (path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING))
         return;
-    std::wstring path = std::wstring(dir) + L"\\Midnight\\exclusive.log";
+
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"a") == 0 && f) {
         if (code)
@@ -67,6 +63,20 @@ void ExclusiveLog(const char* why, int code = 0)
             std::fprintf(f, "%s\n", why);
         std::fclose(f);
     }
+}
+
+// Exclusive output decisions go to %APPDATA%\Midnight\exclusive.log.
+void ExclusiveLog(const char* why, int code = 0)
+{
+#ifdef MIDNIGHT_AUDIO_TEST
+    (void)why, (void)code;  // the tests must not write into the real data folder
+#else
+    wchar_t dir[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH - 24)
+        return;
+    WriteExclusiveLog(std::wstring(dir) + L"\\Midnight\\exclusive.log", why, code);
+#endif
 }
 
 constexpr int kDefaultDevice = 1;     // BASS's own "Default" entry, which follows the Windows setting
@@ -330,6 +340,13 @@ struct Band {
 };
 
 }  // namespace
+
+#ifdef MIDNIGHT_AUDIO_TEST
+void TestWriteExclusiveLog(const std::wstring& path, const char* why)
+{
+    WriteExclusiveLog(path, why, 0);
+}
+#endif
 
 struct Audio::Impl {
     HWND window = nullptr;

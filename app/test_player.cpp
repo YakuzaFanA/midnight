@@ -22,6 +22,8 @@ static void SlowTags(TrackItem& track)
         WaitForSingleObject(g_releaseTags, 5000);
     }
     track.artist = L"Tagged Artist";
+    track.trackNumber = 3;
+    track.discNumber = 2;
 }
 
 struct Audio::Impl {};
@@ -320,6 +322,9 @@ int main()
         g_uiThread = GetCurrentThreadId();
         g_tagRead = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         g_releaseTags = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        const std::wstring home = dir + L"\\home.tsv";
+        CHECK(AtomicWriteBytes(home, "P\tLibrary\tlibrary\n"
+                                    "T\tscanned.mp3\tScanned title\tScanned artist\t\t0\t0\t\tScanned album\n"));
         Player p(dir, SlowTags);
         CHECK(!p.settings.exclusive);
         p.OnAudio((WPARAM)AudioEvent::ExclusiveDeviceChanged, 17);
@@ -328,6 +333,9 @@ int main()
         midnight::PlaylistItemPtr item = list->Item(0);
         CHECK(item != nullptr);
         CHECK(item->Info().artist.empty());
+        bool scannedReady = true;
+        auto scanned = p.Info(L"scanned.mp3", &scannedReady);
+        CHECK(scanned.album == L"Scanned album" && !scannedReady && scanned.trackNumber == 0);
         CHECK(WaitForSingleObject(g_tagRead, 1000) == WAIT_OBJECT_0);
         bool ready = true;
         CHECK(p.Info(L"C:\\test-music\\unscanned.mp3", &ready).title == L"unscanned" && !ready);
@@ -339,6 +347,15 @@ int main()
                 Sleep(1);
         }
         CHECK(ready && tagged.artist == L"Tagged Artist");
+        for (ULONGLONG deadline = GetTickCount64() + 1000; !scannedReady && GetTickCount64() < deadline;) {
+            scanned = p.Info(L"scanned.mp3", &scannedReady);
+            if (!scannedReady)
+                Sleep(1);
+        }
+        CHECK(scannedReady && scanned.title == L"Scanned title" && scanned.artist == L"Scanned artist");
+        CHECK(scanned.trackNumber == 3 && scanned.discNumber == 2);
+        CHECK(p.Info(L"SCANNED.MP3", &scannedReady).trackNumber == 3 && scannedReady);
+        DeleteFileW(home.c_str());
         CHECK(p.OutputDevice() == L"WASAPI: Windows Default");
         auto outputs = p.OutputDevices();
         CHECK(outputs.size() == 2 && outputs[0] == L"WASAPI: Windows Default" && outputs[1] == L"WASAPI: Headphones");
@@ -347,6 +364,27 @@ int main()
     }
     CloseHandle(g_tagRead);
     CloseHandle(g_releaseTags);
+    {
+        FreshStart(dir);
+        Player p(dir);
+        View view;
+        TrackItem first{L"opener", L"Opener"};
+        first.album = L"Set";
+        first.trackNumber = 1;
+        TrackItem second = first;
+        second.path = L"finale";
+        second.discNumber = 2;
+        view.SetLibrary({{{L"Library", L"library", {second, first}}}});
+        view.OpenAlbumPage(first.album);
+        PlaylistItem album;
+        CHECK(view.ResolvePlaylist(View::kAlbumList, &album) == &album);
+        std::vector<std::wstring> paths;
+        for (const auto& track : album.tracks)
+            paths.push_back(track.path);
+        CHECK(p.PlayList(Fill(p, album.name.c_str(), std::move(paths))) && g_playing == first.path);
+        SongEnds(p);
+        CHECK(g_playing == second.path);
+    }
     {
         FreshStart(dir);
         Player p(dir);

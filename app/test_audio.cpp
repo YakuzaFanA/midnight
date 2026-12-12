@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -15,6 +18,8 @@
 #include "audio.h"
 #include "bass.h"
 #include "basswasapi.h"
+
+void TestWriteExclusiveLog(const std::wstring& path, const char* why);
 
 namespace {
 
@@ -772,6 +777,23 @@ int wmain()
     if (!tmp.Create()) {
         printf("FAIL: could not create temp dir\n");
         return 1;
+    }
+
+    {
+        const auto path = tmp.path + L"\\exclusive.log";
+        const auto old = path + L".old";
+        constexpr size_t limit = 1024 * 1024;
+        CHECK(WriteBytes(old, {'o', 'l', 'd'}));
+        CHECK(WriteBytes(path, std::vector<uint8_t>(limit, 'x')));
+        TestWriteExclusiveLog(path, "at the limit");
+        std::error_code error;
+        CHECK(std::filesystem::file_size(old, error) == 3);
+        const auto size = std::filesystem::file_size(path, error);
+        CHECK(!error && size > limit);
+        TestWriteExclusiveLog(path, "new log");
+        CHECK(std::filesystem::file_size(old, error) == size);
+        std::ifstream fresh(path);
+        CHECK(std::string(std::istreambuf_iterator<char>(fresh), {}) == "new log\n");
     }
 
     MessageWindow win;

@@ -50,6 +50,9 @@ private:
     void CheckPhoneSync();
     void StopPhoneSync();
     void MergePhoneSync();
+    void StartStats();
+    void CheckStats();
+    void StopStats();
     void CloseOpenMutex();
     void Perform(const Action& action);
     void QueueTrack(const std::wstring& path, bool playNext);
@@ -69,6 +72,8 @@ private:
     bool AppendMusicDir(const std::wstring& folder);
     void ImportMediaPaths(const std::vector<std::wstring>& rawPaths, int targetListIndex);
     std::set<std::wstring> importedTagPaths_;
+    Action pendingAlbumPlay_;
+    std::wstring pendingAlbum_;
     void InstallFormDropTarget();
     void UninstallFormDropTarget();
     void OnDropFiles(HDROP hDrop);
@@ -197,6 +202,9 @@ private:
     HANDLE phoneProcess_ = nullptr, phoneInput_ = nullptr, phoneOutput_ = nullptr;  // the engine's phone sync server
     std::string phoneText_;      // what it has printed
     ULONGLONG phoneTick_ = 0;
+    HANDLE statsProcess_ = nullptr, statsOutput_ = nullptr;
+    std::string statsText_;
+    int statsPeriod_ = 0;
     bool lyricsLive_ = false;  // synced lyrics are visible and playing, so position interpolates at 20 Hz
     ULONGLONG djStartTick_ = 0;
     ULONGLONG djLastTick_ = 0;

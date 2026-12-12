@@ -1386,6 +1386,44 @@ long long DjSeenIdOnStart(bool haveLine, const DjLine& line, const std::wstring&
     return isReady ? line.id - 1 : line.id;
 }
 
+bool ParseListeningStats(const std::string& tsv, ListeningStats& out)
+{
+    std::istringstream lines(tsv);
+    std::string line, kind;
+    if (!std::getline(lines, line))
+        return false;
+    ListeningStats data;
+    std::istringstream summary(line);
+    summary.imbue(std::locale::classic());
+    if (!(summary >> kind >> data.allPlays >> data.minutes >> data.plays >> data.skips >> data.songs) ||
+        kind != "summary" || summary >> kind || data.allPlays < data.plays || data.plays < 0 ||
+        data.skips < 0 || data.songs < 0 || !std::isfinite(data.minutes) || data.minutes < 0)
+        return false;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::istringstream row(line);
+        long long plays;
+        if (!std::getline(row, kind, '\t') || !(row >> plays) || plays <= 0 || row.get() != '\t' ||
+            !std::getline(row, line) || line.empty())
+            return false;
+        auto name = FromUtf8(line);
+        if (name.empty())
+            return false;
+        if (kind == "artist")
+            data.rankings[0].push_back({std::move(name), plays});
+        else if (kind == "song")
+            data.rankings[1].push_back({std::move(name), plays});
+        else if (kind == "genre")
+            data.rankings[2].push_back({std::move(name), plays});
+        else
+            return false;
+    }
+    data.step = ListeningStats::Ready;
+    out = std::move(data);
+    return true;
+}
+
 bool ParseDjLine(const std::string& json, long long lastId, DjLine& out)
 {
     size_t i = 0;
@@ -2039,6 +2077,20 @@ PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstr
     });
     if (trimmedArtist.empty() && !firstArtist.empty())
         out.subtitle = mixedArtists ? L"Various artists" : firstArtist;
+    if (readAlbumTags) {
+        for (TrackItem& track : out.tracks) {
+            if (!readAlbumTags(track))
+                out.albumTagsPending = true;
+        }
+    }
+    if (!out.albumTagsPending) {
+        std::stable_sort(out.tracks.begin(), out.tracks.end(), [](const TrackItem& a, const TrackItem& b) {
+            if (!a.trackNumber || !b.trackNumber)
+                return a.trackNumber && !b.trackNumber;
+            return std::make_pair(std::max(1u, a.discNumber), a.trackNumber) <
+                   std::make_pair(std::max(1u, b.discNumber), b.trackNumber);
+        });
+    }
     return out;
 }
 
@@ -2495,6 +2547,7 @@ void View::LayoutMenu()
             menu_.mainItems.push_back({{}, MenuCmd::ToggleDj, -1, dj_.ready, true, dj_.enabled, false,
                                        dj_.enabled ? L"Turn off DJ" : L"DJ"});
         menu_.mainItems.push_back({{}, MenuCmd::OpenSettings, -1, true, true, false, false, L"Settings"});
+        menu_.mainItems.push_back({{}, MenuCmd::OpenStats, -1, true, false, false, false, L"Your music stats"});
         if (settings_.ownPlayer)
             menu_.mainItems.push_back({{}, MenuCmd::OpenVisualizer, -1, true, false, false, false, L"Visualizer"});
     } else if (menu_.kind == MenuKind::ListOptions) {
@@ -4337,8 +4390,15 @@ bool View::QueueSong(Action* action)
         }
     if (!song && track >= 0) {
         const PlaylistItem* from = ResolvePlaylist(list, &scratch);
-        if (from && track < (int)from->tracks.size())
+        if (from && list == kAlbumList) {
+            auto it = std::find_if(from->tracks.begin(), from->tracks.end(), [&](const TrackItem& item) {
+                return EqualsPathIgnoreCase(item.path, selected_path_);
+            });
+            if (it != from->tracks.end())
+                song = &*it;
+        } else if (from && track < (int)from->tracks.size()) {
             song = &from->tracks[track];
+        }
     }
     if (!song || song->path.empty())
         return false;
@@ -4450,6 +4510,12 @@ bool View::Click(int x, int y, Action* action)
                 case MenuCmd::OpenVisualizer:
                     CloseMenu();
                     Go(Page::Visualizer, -1);
+                    return true;
+                case MenuCmd::OpenStats:
+                    CloseMenu();
+                    Go(Page::Stats, -1);
+                    stats = {};
+                    *action = {Action::LoadStats};
                     return true;
                 case MenuCmd::NewPlaylist: {
                     CloseMenu();
@@ -4829,6 +4895,19 @@ bool View::Click(int x, int y, Action* action)
             Go(Page::PhoneSync, -1);
             *action = {Action::StartPhoneSync};
             break;
+        case Nav::OpenStats:
+            Go(Page::Stats, -1);
+            stats = {};
+            *action = {Action::LoadStats};
+            break;
+        case Nav::SelectStatsPeriod:
+            if (stats_period_ != hit.action.list || stats.step == ListeningStats::Failed) {
+                stats_period_ = hit.action.list;
+                scroll_ = 0;
+                stats = {};
+                *action = {Action::LoadStats};
+            }
+            break;
         case Nav::ToggleCrossfade:
             settings_.crossfade = !settings_.crossfade;
             *action = {Action::ToggleCrossfade};
@@ -5066,14 +5145,8 @@ bool View::Click(int x, int y, Action* action)
                 OpenAlbumPage(hit.action.path.substr(0, tab), hit.action.path.substr(tab + 1));
             return true;
         }
-        case Nav::HomeChip:
-            home_chip_ = hit.action.list;
-            expanded_shelf_ = -1;
-            scroll_ = 0;
-            return true;
         case Nav::ToggleShowAllShelf:
             expanded_shelf_ = (expanded_shelf_ == hit.action.list) ? -1 : hit.action.list;
-            scroll_ = 0;
             return true;
         case Nav::ToggleSaveList:
             ToggleSaveList(hit.action.list);
@@ -5357,9 +5430,10 @@ bool View::KeyDown(WORD key, Action* action)
         if (page_ == Page::Artist && selected_list_ != kArtistList)
             return false;
         if (page_ == Page::Home || page_ == Page::Dj || page_ == Page::Settings || page_ == Page::Visualizer ||
-            page_ == Page::PhoneSync)
+            page_ == Page::PhoneSync || page_ == Page::Stats)
             return false;
-        *action = {Action::PlayTrack, selected_list_, selected_track_, -1, list->tracks[selected_track_].path};
+        const auto& path = selected_list_ == kAlbumList ? selected_path_ : list->tracks[selected_track_].path;
+        *action = {Action::PlayTrack, selected_list_, selected_track_, -1, path};
         return false;
     }
     return false;
@@ -5991,14 +6065,20 @@ struct Painter {
         }
         AddHit(avatarRc, true, View::Nav::ProfileMenu, {}, false);
 
-        // Center: round Home button + wide pill search ("What do you want to play?") + divider + Browse icon.
+        // Center: Home, search with Browse, and listening stats.
         float minLeft = (float)fwdRc.right + 12.0f;
         float maxRight = (float)avatarRc.left - 12.0f;
-        float availCenter = std::max(120.0f, maxRight - minLeft);
+        float availCenter = maxRight - minLeft;
         const float homeSize = 40.0f;
         const float homeGap = 8.0f;
-        float pillW = std::min(440.0f, std::max(80.0f, availCenter - homeSize - homeGap));
-        float groupW = homeSize + homeGap + pillW;
+        const wchar_t* statsLabel = L"Your music stats";
+        float statsLabelW = std::ceil(Measure(statsLabel, 13.0f, true)) + 48.0f;
+        float statsW = 0;
+        if (availCenter >= homeSize + 2 * homeGap + 80.0f + 40.0f)
+            statsW = availCenter >= homeSize + 2 * homeGap + 280.0f + statsLabelW ? statsLabelW : 40.0f;
+        float statsSpace = statsW > 0 ? homeGap + statsW : 0;
+        float pillW = std::min(440.0f, std::max(80.0f, availCenter - homeSize - homeGap - statsSpace));
+        float groupW = homeSize + homeGap + pillW + statsSpace;
         float groupLeft = tb.left + (bw - groupW) * 0.5f;
         groupLeft = std::max(minLeft, std::min(groupLeft, maxRight - groupW));
 
@@ -6068,6 +6148,23 @@ struct Painter {
         if (!IsRectEmpty(&v.search_clear_rect_))
             AddHit(v.search_clear_rect_, true, View::Nav::ClearSearch, {}, false);
         AddHit(browseRc, true, View::Nav::Browse, {}, false);
+
+        if (statsW > 0) {
+            RECT rc = Rc((float)searchRc.right + homeGap, cy - pillH * 0.5f, statsW, pillH);
+            v.stats_btn_rect_ = rc;
+            bool hover = Hover(rc);
+            bool active = v.page_ == View::Page::Stats;
+            Fill(F(rc), hover || active ? Mix(t.surface2, t.text, hover ? 0.08 : 0.0) : t.surface, pillH * 0.5f);
+            SolidBrush icon(Col(active ? Theme{}.accent : hover ? t.text : t.subtext));
+            for (int bar = 0; bar < 3; ++bar) {
+                float height = 6.0f + bar * 4.0f;
+                g.FillRectangle(&icon, rc.left + 12.0f + bar * 6.0f, cy + 7.0f - height, 4.0f, height);
+            }
+            if (statsW > pillH)
+                Text(statsLabel, 13.0f, true, t.text, RectF(rc.left + 36.0f, (REAL)rc.top, statsW - 44.0f, pillH),
+                     StringAlignmentNear, StringAlignmentCenter);
+            AddHit(rc, true, View::Nav::OpenStats, {}, false);
+        }
     }
 
     // The playlist or search the user opened from the Visualizer page: it takes the place of the library list
@@ -6958,8 +7055,10 @@ struct Painter {
             RECT r = Rc((float)x0, (float)rowTop, (float)cw, (float)kRowHeight);
             bool hover = Hover(r);
             bool playing = !v.now_.path.empty() && EqualsPathIgnoreCase(v.now_.path, tr.path);
-            bool selected = (!rec && v.selected_list_ == ref.first && v.selected_track_ == ref.second) ||
-                            (rec && !tr.path.empty() && EqualsPathIgnoreCase(v.selected_path_, tr.path) && v.selected_list_ == ref.first);
+            bool selectByPath = rec || ref.first == View::kAlbumList;
+            bool selected = v.selected_list_ == ref.first &&
+                            (selectByPath ? !tr.path.empty() && EqualsPathIgnoreCase(v.selected_path_, tr.path)
+                                          : v.selected_track_ == ref.second);
             bool draggingThis = (isUserList && !rec && v.drag_ == View::Drag::PlaylistRow &&
                                  v.row_drag_list_ == v.list_ && ref.second == v.row_drag_from_);
             if (draggingThis)
@@ -7089,28 +7188,14 @@ struct Painter {
 
     void Home()
     {
-        // "All" and "Music" chips at top of Home
-        const wchar_t* chipNames[2] = {L"All", L"Music"};
-        float cx = (float)x0;
-        for (int i = 0; i < 2; ++i) {
-            float chipW = std::ceil(Measure(chipNames[i], 13.0f, true)) + 26.0f;
-            RECT cRc = Rc(cx, (float)y, chipW, 32.0f);
-            v.home_chip_rects_.push_back(cRc);
-            bool active = (v.home_chip_ == i);
-            bool hover = Hover(cRc);
-            Fill(F(cRc), active ? t.text : (hover ? Mix(t.surface2, t.text, 0.08) : t.surface2), 16.0f);
-            Text(chipNames[i], 13.0f, true, active ? t.bg : t.text, F(cRc), StringAlignmentCenter, StringAlignmentCenter);
-            AddHit(cRc, true, View::Nav::HomeChip, {Action::None, i}, true);
-            cx += chipW + 8.0f;
-        }
         if (cw >= 480) {
             const float addW = 104.0f;
             v.home_add_rect_ = ActionPill(v.scanning ? L"Scanning..." : L"Add music", (float)(x0 + cw) - addW, (float)y + 1.0f, addW,
                                           30.0f, View::Nav::HomeAddMenu, {});
             v.phone_sync_btn_rect_ = ActionPill(L"Sync phone", (float)(x0 + cw) - addW - 108.0f, (float)y + 1.0f, 100.0f, 30.0f,
                                                 View::Nav::OpenPhoneSync, {});
+            y += 48;
         }
-        y += 48;
 
         std::vector<int> djLists = ListsOfKind({L"dj"});
         std::vector<int> dailyMixes = ListsOfKind({L"daily", L"discover"});
@@ -7120,8 +7205,7 @@ struct Painter {
         std::vector<int> userAndLib = ListsOfKind({L"user", L"library", L"repeat"});
 
         std::vector<int> madeForYou;
-        if (v.home_chip_ == 0)
-            madeForYou.insert(madeForYou.end(), djLists.begin(), djLists.end());
+        madeForYou.insert(madeForYou.end(), djLists.begin(), djLists.end());
         madeForYou.insert(madeForYou.end(), dailyMixes.begin(), dailyMixes.end());
         if (madeForYou.empty())
             madeForYou = moodMixes;
@@ -7373,6 +7457,8 @@ struct Painter {
         std::wstring meta = FormatPlaylistMeta(list);
         if ((isAlbum || isMix) && !list.subtitle.empty() && list.subtitle != L"Album" && list.subtitle != L"Mix")
             meta = list.subtitle + L" \x2022 " + meta;
+        if (list.albumTagsPending)
+            meta += L" \x2022 Reading track numbers\x2026";
         Text(meta, 13.0f, false, t.subtext, RectF(tx, labelY + 88.0f, titleMaxW, 20.0f));
 
         y += (int)covSide + 24;
@@ -7584,13 +7670,15 @@ struct Painter {
         DrawPlaylist(artist, View::kArtistList);
     }
 
-    RECT ActionPill(const wchar_t* label, float bx, float by, float bw, float bh, View::Nav nav, Action action)
+    RECT ActionPill(const wchar_t* label, float bx, float by, float bw, float bh, View::Nav nav, Action action,
+                    bool selected = false)
     {
         RECT rc = Rc(bx, by, bw, bh);
         RectF rf = F(rc);
         bool hover = Hover(rc);
-        Fill(rf, hover ? Mix(t.surface2, t.text, 0.10) : t.surface2, bh * 0.5f);
-        Text(label, 13.0f, true, hover ? t.text : Mix(t.text, t.subtext, 0.15), rf, StringAlignmentCenter, StringAlignmentCenter);
+        Fill(rf, selected ? Theme{}.accent : hover ? Mix(t.surface2, t.text, 0.10) : t.surface2, bh * 0.5f);
+        Text(label, 13.0f, true, selected ? Theme{}.accentText : hover ? t.text : Mix(t.text, t.subtext, 0.15),
+             rf, StringAlignmentCenter, StringAlignmentCenter);
         AddHit(rc, true, nav, action, true);
         RECT clipped{};
         return IntersectRect(&clipped, &rc, &v.main_) ? clipped : RECT{};
@@ -7855,6 +7943,86 @@ struct Painter {
             AddHit(bar, true, View::Nav::DragSetting, drag, true);
         }
         y = v.main_.top;  // the page fills the panel and never scrolls
+    }
+
+    void StatsPage()
+    {
+        Heading(L"Listening stats", 28);
+        const wchar_t* tabs[] = {L"Week", L"Month", L"Year", L"All time"};
+        float tabW = std::min(88.0f, (cw - 18.0f) / 4);
+        const ListeningStats& stats = v.stats;
+        for (int i = 0; i < 4; ++i)
+            v.stats_tab_rects_[i] = ActionPill(tabs[i], x0 + i * (tabW + 6.0f), (float)y, tabW, 32.0f,
+                                             View::Nav::SelectStatsPeriod, {Action::None, i}, i == v.stats_period_);
+        y += 52;
+        if (stats.step != ListeningStats::Ready) {
+            const wchar_t* message = stats.step == ListeningStats::Failed ?
+                L"Couldn't load listening stats. Select a tab to try again." : L"Loading your stats...";
+            TextWrap(message, 15.0f, false, t.subtext, RectF((REAL)x0, (REAL)y, (REAL)cw, 54.0f));
+            y += 54;
+            return;
+        }
+
+        std::wostringstream hours;
+        hours.imbue(std::locale::classic());
+        hours << std::fixed << std::setprecision(1) << stats.minutes / 60.0;
+        const std::wstring totals[] = {hours.str(), std::to_wstring(stats.plays), std::to_wstring(stats.skips),
+                                       std::to_wstring(stats.songs)};
+        const wchar_t* labels[] = {L"Hours listened", L"Plays", L"Skips", L"Songs"};
+        int columns = cw >= 440 ? 4 : 2;
+        float cardW = (cw - 12.0f * (columns - 1)) / columns;
+        for (int i = 0; i < 4; ++i) {
+            RectF card(x0 + (i % columns) * (cardW + 12), (REAL)(y + (i / columns) * 86), cardW, 74.0f);
+            Fill(card, t.surface2, 8.0f);
+            Text(totals[i], 27.0f, true, t.text, RectF(card.X + 10, card.Y + 7, cardW - 20, 34));
+            Text(labels[i], 13.0f, false, t.subtext, RectF(card.X + 10, card.Y + 43, cardW - 20, 20));
+        }
+        y += (4 / columns) * 86 + 10;
+
+        if (stats.allPlays < 10) {
+            v.stats_empty_rect_ = Rc((float)x0, (float)y, (float)cw, 54.0f);
+            TextWrap(L"You gotta listen more before knowing about these!", 15.0f, false, t.subtext, F(v.stats_empty_rect_));
+            y += 54;
+            return;
+        }
+
+        if (stats.plays == 0) {
+            Text(L"No plays in this period.", 14.0f, false, t.subtext, RectF((REAL)x0, (REAL)y, (REAL)cw, 26.0f));
+            y += 26;
+            return;
+        }
+
+        const wchar_t* headings[] = {L"Top artists", L"Top songs", L"Top genres"};
+        bool sideBySide = cw >= 690;
+        float width = sideBySide ? (cw - 40.0f) / 3 : (float)cw;
+        float bottom = (float)y;
+        for (int i = 0; i < 3; ++i) {
+            float x = x0 + (sideBySide ? i * (width + 20) : 0);
+            float top = sideBySide ? (float)y : bottom;
+            Text(headings[i], 19.0f, true, t.text, RectF(x, top, width - 44, 30));
+            Text(L"Plays", 12.0f, false, t.subtext, RectF(x + width - 44, top, 44, 30),
+                 StringAlignmentFar, StringAlignmentCenter);
+            top += 35;
+            const auto& rows = stats.rankings[i];
+            if (rows.empty()) {
+                Text(L"No data for this period", 13.0f, false, t.subtext, RectF(x, top, width, 28));
+                top += 28;
+            }
+            for (size_t rank = 0; rank < rows.size(); ++rank) {
+                const auto& row = rows[rank];
+                auto plays = std::to_wstring(row.plays);
+                float playsW = std::max(36.0f, Measure(plays, 13.0f, false) + 4.0f);
+                Text(std::to_wstring(rank + 1), 13.0f, false, t.subtext, RectF(x, top, 22, 30),
+                     StringAlignmentNear, StringAlignmentCenter);
+                Text(row.name, 14.0f, false, t.text, RectF(x + 28, top, width - playsW - 36, 30),
+                     StringAlignmentNear, StringAlignmentCenter);
+                Text(plays, 13.0f, false, t.subtext, RectF(x + width - playsW, top, playsW, 30),
+                     StringAlignmentFar, StringAlignmentCenter);
+                top += 30;
+            }
+            bottom = std::max(bottom, top + 14);
+        }
+        y = (int)bottom;
     }
 
     void PhoneSyncPage()
@@ -9499,33 +9667,60 @@ void View::PaintSpectrum(HDC dc) const
     RestoreDC(dc, saved);
 }
 
-void View::PaintMiniPlayer(HDC dc, POINT mouse)
-{
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), kMiniPlayerWidth, -kMiniPlayerHeight, 1, 32, BI_RGB};
+struct View::MiniPlayerBuffer {
+    MiniPlayerBuffer(HDC dc, int width, int height) : width(width), height(height), memory(CreateCompatibleDC(dc))
+    {
+        if (!memory)
+            return;
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+        dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        ready = dib && bits && SelectObject(memory, dib);
+    }
+
+    ~MiniPlayerBuffer()
+    {
+        if (memory)
+            DeleteDC(memory);
+        if (dib)
+            DeleteObject(dib);
+    }
+
+    int width, height;
+    HDC memory;
+    HBITMAP dib = nullptr;
     void* bits = nullptr;
-    HDC memory = CreateCompatibleDC(dc);
-    if (!memory)
+    bool ready = false;
+};
+
+void View::SetMiniPlayerOpen(bool open)
+{
+    mini_player_open_ = open;
+    if (!open)
+        mini_player_buffer_.reset();
+}
+
+void View::PaintMiniPlayer(HDC dc, int width, int height, POINT mouse)
+{
+    if (!dc || width <= 0 || height <= 0)
         return;
-    HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) {
-        DeleteDC(memory);
-        return;
-    }
-    if (HGDIOBJ previous = SelectObject(memory, dib)) {
-        {
-            Bitmap bitmap(kMiniPlayerWidth, kMiniPlayerHeight, kMiniPlayerWidth * 4, PixelFormat32bppPARGB, (BYTE*)bits);
-            Graphics g(&bitmap);
-            g.SetSmoothingMode(SmoothingModeAntiAlias);
-            g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-            Painter p{*this, g, theme, kMiniPlayerWidth, kMiniPlayerHeight};
-            p.MiniPlayer(mouse);
+    auto& buffer = mini_player_buffer_;
+    if (!buffer || buffer.use_count() > 1 || buffer->width != width || buffer->height != height) {
+        buffer = std::make_shared<MiniPlayerBuffer>(dc, width, height);
+        if (!buffer->ready) {
+            buffer.reset();
+            return;
         }
-        BitBlt(dc, 0, 0, kMiniPlayerWidth, kMiniPlayerHeight, memory, 0, 0, SRCCOPY);
-        SelectObject(memory, previous);
     }
-    DeleteObject(dib);
-    DeleteDC(memory);
+    {
+        Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB, (BYTE*)buffer->bits);
+        Graphics g(&bitmap);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        Painter p{*this, g, theme, width, height};
+        p.MiniPlayer(mouse);
+    }
+    BitBlt(dc, 0, 0, width, height, buffer->memory, 0, 0, SRCCOPY);
 }
 
 Action View::MiniPlayerHit(POINT point) const
@@ -9564,7 +9759,6 @@ void View::Paint(HDC dc, int width, int height)
     library_chip_rects_.clear();
     library_row_rects_.clear();
     shortcut_tile_rects_.clear();
-    home_chip_rects_.clear();
     home_show_all_rects_.clear();
     top_bar_ = menu_btn_rect_ = back_btn_rect_ = forward_btn_rect_ = home_btn_rect_ = search_clear_rect_ =
         browse_btn_rect_ = library_collapse_rect_ = library_create_rect_ = library_sort_rect_ = library_search_btn_rect_ =
@@ -9586,12 +9780,14 @@ void View::Paint(HDC dc, int width, int height)
                                                                     playlist_more_rect_ = choose_cover_rect_ =
                                                                         remove_cover_rect_ = RECT{};
     spectrum_rects_[0] = spectrum_rects_[1] = spectrum_rects_[2] = seek_thumb_rect_ = phone_sync_btn_rect_ = phone_sync_action_rect_ = RECT{};
+    stats_btn_rect_ = stats_empty_rect_ = RECT{};
+    stats_tab_rects_ = {};
     lyrics_line_rects_.clear();
     setting_remove_folder_rects_.clear();
     last_width_ = width;
     last_height_ = height;
     TrackTransitions();
-    float pageEase = PageEase();
+    float pageEase = page_ == Page::Stats ? 1.0f : PageEase();
     bool rpOpen = !lyrics_open() && (right_panel_ != RightPanel::None);
     LayoutRects layout = ComputeLayout(width, height, rpOpen, ShowOutputStrip(), library_collapsed_ && !side_view_open());
     effective_library_collapsed_ = layout.sidebarCollapsed;
@@ -9685,7 +9881,7 @@ void View::Paint(HDC dc, int width, int height)
             } else {
                 drawGrad(g, mainRect);
             }
-        } else {
+        } else if (page_ != Page::Stats) {
             Rgb tint = theme.surface2;
             float bandHeight = 260.0f;
             if (page_ == Page::Playlist && list_ >= 0 && list_ < (int)library.lists.size()) {
@@ -9727,6 +9923,7 @@ void View::Paint(HDC dc, int width, int height)
         case Page::Settings: p.SettingsPage(); break;
         case Page::Visualizer: p.VisualizerPage(); break;
         case Page::PhoneSync: p.PhoneSyncPage(); break;
+        case Page::Stats: p.StatsPage(); break;
         }
         if (page_ == Page::Dj) {
             content_height_ = view_height_;

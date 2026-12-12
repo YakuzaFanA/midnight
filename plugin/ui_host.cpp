@@ -21,6 +21,19 @@ const int kFormWidth = 1180, kFormHeight = 780;
 const ULONGLONG kSeekThrottleMs = 60;
 HomeWindow* g_djWindow = nullptr;
 
+std::ofstream OpenUiLog(const std::wstring& dir)
+{
+    if (dir.empty())
+        return {};
+    const std::wstring path = dir + L"\\ui.log";
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file) &&
+        (file.nFileSizeHigh || file.nFileSizeLow > 1024 * 1024) &&
+        !MoveFileExW(path.c_str(), (path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING))
+        return {};
+    return std::ofstream(path, std::ios::app);
+}
+
 bool FileExists(const std::wstring& path)
 {
     if (path.empty())
@@ -210,7 +223,7 @@ HomeWindow::~HomeWindow() = default;
 
 void HomeWindow::Log(const char* what, HRESULT result)
 {
-    std::ofstream file(dir_ + L"\\ui.log", std::ios::app);
+    auto file = OpenUiLog(dir_);
     file << what << " failed: 0x" << std::hex << (unsigned)result << "\n";
 }
 
@@ -221,6 +234,14 @@ bool HomeWindow::Install(midnight::AppHost* host, const std::wstring& dataDir)
     player_ = host_ ? host_->Player() : nullptr;
     if (!host_ || !player_)
         return false;
+    view_.readAlbumTags = [this](TrackItem& track) {
+        TrackItem tags;
+        if (!host_->ReadTrackInfo(track.path, tags))
+            return false;
+        track.trackNumber = tags.trackNumber;
+        track.discNumber = tags.discNumber;
+        return true;
+    };
     gdiplus_.reset(new GdiplusScope());
     if (DiscordWanted())
         presence_.reset(new discord::Presence());
@@ -266,6 +287,7 @@ void HomeWindow::Uninstall()
         syncProcess_ = nullptr;
     }
     StopPhoneSync();
+    StopStats();
     StopDjTimer();
     CancelIntro(true);
     CloseDjProcess(false);
@@ -386,6 +408,88 @@ void HomeWindow::CheckPhoneSync()
     }
     if (state.step != before)
         Repaint();
+}
+
+void HomeWindow::StartStats()
+{
+    if (statsProcess_)
+        return;
+    view_.stats.step = ListeningStats::Failed;
+    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
+    if (engine.empty())
+        return;
+
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    HANDLE output = nullptr, childOutput = nullptr;
+    if (!CreatePipe(&output, &childOutput, &inherit, 0))
+        return;
+    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (input != INVALID_HANDLE_VALUE && SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0)) {
+        const wchar_t* periods[] = {L"week", L"month", L"year", L"all"};
+        statsPeriod_ = view_.stats_period();
+        std::wstring command = std::wstring(L"python -B stats.py --period ") + periods[statsPeriod_] + L" --tsv";
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = input;
+        startup.hStdOutput = startup.hStdError = childOutput;
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                           engine.c_str(), &startup, &process)) {
+            CloseHandle(process.hThread);
+            statsProcess_ = process.hProcess;
+            statsOutput_ = output;
+            view_.stats.step = ListeningStats::Loading;
+        } else {
+            Log("start listening stats", HRESULT_FROM_WIN32(GetLastError()));
+        }
+    }
+    if (input != INVALID_HANDLE_VALUE)
+        CloseHandle(input);
+    CloseHandle(childOutput);
+    if (!statsProcess_)
+        CloseHandle(output);
+}
+
+void HomeWindow::StopStats()
+{
+    if (statsProcess_) {
+        CloseHandle(statsOutput_);
+        CloseHandle(statsProcess_);
+        statsOutput_ = statsProcess_ = nullptr;
+    }
+    statsText_.clear();
+}
+
+void HomeWindow::CheckStats()
+{
+    if (!statsProcess_)
+        return;
+    const bool finished = WaitForSingleObject(statsProcess_, 0) == WAIT_OBJECT_0;
+    DWORD waiting = 0;
+    while (PeekNamedPipe(statsOutput_, nullptr, 0, nullptr, &waiting, nullptr) && waiting) {
+        char buffer[4096];
+        DWORD got = 0;
+        if (!ReadFile(statsOutput_, buffer, std::min<DWORD>(waiting, sizeof buffer), &got, nullptr) || !got)
+            break;
+        statsText_.append(buffer, got);
+        if (statsText_.size() > 1024 * 1024)
+            break;
+    }
+    const bool oversized = statsText_.size() > 1024 * 1024;
+    if (!finished && !oversized)
+        return;
+    if (statsPeriod_ == view_.stats_period()) {
+        DWORD exitCode = 1;
+        if (oversized || !GetExitCodeProcess(statsProcess_, &exitCode) || exitCode != 0 ||
+            !ParseListeningStats(statsText_, view_.stats))
+            view_.stats.step = ListeningStats::Failed;
+        StopStats();
+    } else {
+        StopStats();
+        StartStats();
+    }
+    Repaint();
 }
 
 // Adds the likes and playlist songs the phone sent (sync_merge.tsv). Only this window writes likes and playlists, so the
@@ -682,7 +786,9 @@ LRESULT CALLBACK HomeWindow::MiniPlayerWndProc(HWND hwnd, UINT msg, WPARAM wPara
         POINT mouse{};
         GetCursorPos(&mouse);
         ScreenToClient(hwnd, &mouse);
-        self->view_.PaintMiniPlayer(dc, mouse);
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        self->view_.PaintMiniPlayer(dc, client.right, client.bottom, mouse);
         EndPaint(hwnd, &paint);
         return 0;
     }
@@ -820,10 +926,12 @@ void HomeWindow::CloseOpenMutex()
 
 void HomeWindow::Teardown()
 {
+    pendingAlbumPlay_ = {};
     CloseMiniPlayer(false);
     CloseOpenMutex();
     UninstallFormDropTarget();
     StopPhoneSync();
+    StopStats();
     StopDjTimer();
     CloseVisuals();
     CancelIntro(true);
@@ -867,7 +975,7 @@ void HomeWindow::SyncOutputs()
         outputsLogged_ = true;
         loggedCurrentOutput_ = current;
         loggedOutputs_ = list;
-        std::ofstream file(dir_ + L"\\ui.log", std::ios::app);
+        auto file = OpenUiLog(dir_);
         file << "outputs current=\"" << Utf8(current) << "\" count=" << list.size();
         for (size_t i = 0; i < list.size(); ++i)
             file << " [" << i << "]=\"" << Utf8(list[i]) << "\"";
@@ -1332,7 +1440,7 @@ void HomeWindow::OnPaint(HDC canvas, const RECT& r)
         loggedScale_ = xf.eM11;
         loggedDpi_ = dpi;
         clicksLogged_ = 0;
-        std::ofstream file(dir_ + L"\\ui.log", std::ios::app);
+        auto file = OpenUiLog(dir_);
         file << "draw scale " << xf.eM11 << " x " << xf.eM22 << ", mode " << mode << ", dpi " << dpi << ", area " << width
              << " x " << height << " at " << r.left << "," << r.top << "\n";
     }
@@ -1354,6 +1462,10 @@ void HomeWindow::OnPaint(HDC canvas, const RECT& r)
 
 void HomeWindow::Perform(const Action& action)
 {
+    if (action.type == Action::PlayList || action.type == Action::PlayTrack ||
+        action.type == Action::QueuePlay || action.type == Action::ActivateDj ||
+        action.type == Action::Previous || action.type == Action::Next || action.type == Action::TogglePlay)
+        pendingAlbumPlay_ = {};
     if (action.type == Action::OpenMiniPlayer) {
         OpenMiniPlayer();
         return;
@@ -1386,6 +1498,11 @@ void HomeWindow::Perform(const Action& action)
     }
     if (action.type == Action::StartPhoneSync) {
         StartPhoneSync();
+        Repaint();
+        return;
+    }
+    if (action.type == Action::LoadStats) {
+        StartStats();
         Repaint();
         return;
     }
@@ -1776,8 +1893,23 @@ void HomeWindow::Perform(const Action& action)
     const PlaylistItem* list = action.type == Action::None ? nullptr : view_.ResolvePlaylist(action.list, &scratch);
     if (!list)
         return;
-    if (action.type == Action::PlayTrack && (action.track < 0 || action.track >= (int)list->tracks.size()))
+    const bool album = action.list == View::kAlbumList;
+    if (album && list->albumTagsPending) {
+        pendingAlbumPlay_ = action;
+        pendingAlbum_ = view_.current_album();
         return;
+    }
+    int track = action.track;
+    if (action.type == Action::PlayTrack) {
+        if (album && !action.path.empty()) {
+            auto it = std::find_if(list->tracks.begin(), list->tracks.end(), [&](const TrackItem& item) {
+                return EqualsPathIgnoreCase(item.path, action.path);
+            });
+            track = (int)(it - list->tracks.begin());
+        }
+        if (track < 0 || track >= (int)list->tracks.size())
+            return;
+    }
     if (action.type == Action::PlayList && list->kind == L"dj") {
         RestoreSmartShuffle();
         ActivateDj(action.list);
@@ -1794,6 +1926,11 @@ void HomeWindow::Perform(const Action& action)
         CancelIntro(false);
         CancelBreak(false);
     }
+    if (album) {
+        RestoreSmartShuffle();
+        if (player_ && player_->Shuffle())
+            player_->SetShuffle(false);
+    }
     view_.SetPlayingListIndex(action.list);
     smartBasePaths_.clear();
     smartAddedPaths_.clear();
@@ -1803,7 +1940,7 @@ void HomeWindow::Perform(const Action& action)
     manualTrackChange_ = true;
     bool ok = false;
     if (action.type == Action::PlayTrack) {
-        if (midnight::PlaylistItemPtr item = playlist->Item(action.track))
+        if (midnight::PlaylistItemPtr item = playlist->Item(track))
             ok = player_->PlayItem(item);
         if (!ok)
             Log("PlayItem", E_FAIL);
@@ -2082,6 +2219,13 @@ void HomeWindow::ImportMediaPaths(const std::vector<std::wstring>& rawPaths, int
 
 void HomeWindow::RefreshImportedTags()
 {
+    if (view_.page() == View::Page::Album)
+        Repaint();
+    if (pendingAlbumPlay_.type != Action::None) {
+        Action action = std::exchange(pendingAlbumPlay_, {});
+        if (view_.page() == View::Page::Album && view_.current_album() == pendingAlbum_)
+            Perform(action);
+    }
     if (!host_ || importedTagPaths_.empty())
         return;
     std::unordered_map<std::wstring, TrackItem> ready;
@@ -2212,7 +2356,7 @@ void HomeWindow::LogClick(int x, int y)
     ScreenToClient(hwnd, &cursor);
     int cx = x, cy = y;
     ToCanvas(cx, cy);
-    std::ofstream file(dir_ + L"\\ui.log", std::ios::app);
+    auto file = OpenUiLog(dir_);
     file << "click " << x << "," << y << " -> canvas " << cx << "," << cy << "; cursor in window " << cursor.x
          << "," << cursor.y << " (dpi " << loggedDpi_ << ")\n";
 }
@@ -3171,6 +3315,7 @@ void HomeWindow::OnDjTimer()
     }
     ULONGLONG now = GetTickCount64();
     CheckEngineSync();
+    CheckStats();
     if (now - phoneTick_ >= 500) {
         phoneTick_ = now;
         CheckPhoneSync();
