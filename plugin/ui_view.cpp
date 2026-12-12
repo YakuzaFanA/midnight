@@ -2910,10 +2910,10 @@ bool ParseLrc(const std::string& utf8, LyricsData& out)
         }
         if (hasEmpty) {
             if (e.timeMs - emptyStart > 8000)
-                out.lines.push_back({emptyStart, L"\u266A"});
+                out.lines.push_back({emptyStart, kLyricsGap});
             hasEmpty = false;
         } else if (hasPrev && e.timeMs - prevTime > 8000) {
-            out.lines.push_back({prevTime + 4000, L"\u266A"});
+            out.lines.push_back({prevTime + 4000, kLyricsGap});
         }
         out.lines.push_back({e.timeMs, e.text});
         prevTime = e.timeMs;
@@ -8988,6 +8988,20 @@ struct Painter {
                            {Action::Seek, -1, -1, -1, {}, v.lyrics_.lines[i].timeSeconds(), 0.0f}, false);
                 }
             }
+            if (!v.lyrics_.plain && txt == kLyricsGap) {
+                // Three dots that fill in one after another while the break runs out, like the singer's cue in Spotify
+                double nowMs = (v.LiveLyricPosition() + kLyricsLeadSeconds + v.lyrics_offset_) * 1000.0;
+                double from = v.lyrics_.lines[i].timeMs;
+                double to = i + 1 < v.lyrics_.lines.size() ? v.lyrics_.lines[i + 1].timeMs : from + 4000.0;
+                double done = to > from ? std::max(0.0, std::min(1.0, (nowMs - from) / (to - from))) : 1.0;
+                const float d = fontSize * 0.4f;
+                for (int k = 0; k < 3; ++k) {
+                    double lit = std::max(0.0, std::min(1.0, done * 3.0 - k));
+                    SolidBrush dot(Col(t.text, (int)std::lround(alpha * (0.3 + 0.7 * lit))));
+                    g.FillEllipse(&dot, textX + k * d * 1.9f, (REAL)ly + ((REAL)lh - d) / 2.0f, d, d);
+                }
+                continue;
+            }
             SolidBrush brush(Col(t.text, alpha));
             g.DrawString(txt.c_str(), -1, &lyricFont, RectF(textX, (REAL)ly, colW, (REAL)lh + 4.0f), &lyricFmt, &brush);
         }
@@ -9487,11 +9501,31 @@ void View::PaintSpectrum(HDC dc) const
 
 void View::PaintMiniPlayer(HDC dc, POINT mouse)
 {
-    Graphics g(dc);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    Painter p{*this, g, theme, kMiniPlayerWidth, kMiniPlayerHeight};
-    p.MiniPlayer(mouse);
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), kMiniPlayerWidth, -kMiniPlayerHeight, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    HDC memory = CreateCompatibleDC(dc);
+    if (!memory)
+        return;
+    HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib) {
+        DeleteDC(memory);
+        return;
+    }
+    if (HGDIOBJ previous = SelectObject(memory, dib)) {
+        {
+            Bitmap bitmap(kMiniPlayerWidth, kMiniPlayerHeight, kMiniPlayerWidth * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+            Graphics g(&bitmap);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+            Painter p{*this, g, theme, kMiniPlayerWidth, kMiniPlayerHeight};
+            p.MiniPlayer(mouse);
+        }
+        BitBlt(dc, 0, 0, kMiniPlayerWidth, kMiniPlayerHeight, memory, 0, 0, SRCCOPY);
+        SelectObject(memory, previous);
+    }
+    DeleteObject(dib);
+    DeleteDC(memory);
 }
 
 Action View::MiniPlayerHit(POINT point) const

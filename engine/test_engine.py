@@ -191,6 +191,48 @@ class RecentListening(unittest.TestCase):
         self.addCleanup(setattr, taste, 'REPLAY_BONUS', old)
         self.assertGreater(with_bonus, taste.Taste(self.store, NOW).track['replayed'])
 
+    def long_song(self, track_id, artist, seconds):
+        self.store.upsert_track(track_id, title=track_id, artist=artist, genre='city pop', bpm=100, duration=seconds)
+
+    def artist_score(self, name, boost=None):
+        if boost is not None:
+            old = taste.LISTEN_BOOST_WEIGHT
+            taste.LISTEN_BOOST_WEIGHT = boost
+            self.addCleanup(setattr, taste, 'LISTEN_BOOST_WEIGHT', old)
+        return taste.Taste(self.store, NOW).artist[name.lower()]
+
+    def test_an_artist_you_spent_more_minutes_on_this_week_ranks_higher(self):
+        for i in range(3):   # same number of finished plays, but ten times the time
+            self.long_song('long%d' % i, 'Long Player', 600)
+            self.long_song('short%d' % i, 'Short Player', 60)
+            self.store.record_play('long%d' % i, 600, 600, NOW - DAY)
+            self.store.record_play('short%d' % i, 60, 60, NOW - DAY)
+        boost = taste.LISTEN_BOOST_WEIGHT
+        self.assertAlmostEqual(self.artist_score('Long Player', 0), self.artist_score('Short Player', 0))
+        self.assertGreater(self.artist_score('Long Player', boost), self.artist_score('Short Player'))
+
+    def test_listening_older_than_a_week_gives_no_boost(self):
+        self.long_song('old', 'Old Habit', 600)
+        for i in range(3):
+            self.store.record_play('old', 600, 600, NOW - (taste.LISTEN_DAYS + 3) * DAY + i * 3600)
+        self.assertEqual(taste.listening_minutes(self.store.tracks(), self.store.plays(), NOW), {})
+        self.assertAlmostEqual(self.artist_score('Old Habit'), self.artist_score('Old Habit', 0))
+
+    def test_skipping_an_artist_never_earns_the_boost(self):
+        self.long_song('skipped', 'Skipped', 600)
+        for i in range(4):
+            self.store.record_play('skipped', 5, 600, NOW - DAY + i * 3600)
+        self.assertLessEqual(self.artist_score('Skipped'), 0)
+        self.assertAlmostEqual(self.artist_score('Skipped'), self.artist_score('Skipped', 0))
+
+    def test_listened_time_counts_the_song_length_at_most_and_stays_under_the_top(self):
+        self.long_song('loop', 'Loop', 100)
+        self.store.record_play('loop', 5000, 100, NOW - 3600)   # a bad reading must not count 83 minutes
+        self.assertAlmostEqual(taste.listening_minutes(self.store.tracks(), self.store.plays(), NOW)['loop'], 100 / 60)
+        for i in range(30):
+            self.store.record_play('loop', 100, 100, NOW - i * 3600 - 60)
+        self.assertLess(self.artist_score('Loop'), 1.0)
+
     def test_the_song_that_ended_a_search_beats_one_that_just_came_on(self):
         for tid in ('landed', 'alone', 'x1', 'x2', 'x3'):
             self.song(tid, tid)

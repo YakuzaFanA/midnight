@@ -30,6 +30,9 @@ REPLAY_BONUS = 0.5             # A replay counts this much extra: you chose to h
 CAUGHT_BONUS = 0.5             # A song that holds you after a run of browsing skips counts this much extra.
 ARTIST_DEPTH_K = 12.0          # Listening to an artist across many songs: this much recent play fills the depth bonus.
 ARTIST_DEPTH_WEIGHT = 0.5      # How much of an artist's score the depth bonus can add.
+LISTEN_DAYS = 7                # Time spent listening to an artist counts over this many days.
+LISTEN_BOOST_MINUTES = 90.0    # Minutes listened to one artist in those days that fill most of the boost.
+LISTEN_BOOST_WEIGHT = 0.3      # How far the boost can lift a liked artist's score towards the top.
 WEIGHTS = {'track': 0.6, 'artist': 0.25, 'genre': 0.15}
 EXPLORE_BONUS = 0.1            # Base tie-break bonus for unplayed tracks.
 EXPLORE_RATIO = 0.2            # Fraction of every generated list reserved for exploration.
@@ -739,7 +742,19 @@ def track_affinities(tracks, plays, now, weights_out=None, streaks_out=None, rec
     return affinities
 
 
-def artist_affinities(tracks, affinities, evidence, recent):
+def listening_minutes(tracks, plays, now):
+    """Minutes actually heard per artist over the last LISTEN_DAYS: a long listen counts for more than a skip."""
+    artists = {t['id']: artist_key(t) for t in tracks if t.get('artist')}
+    heard = defaultdict(float)
+    for p in plays:
+        name = artists.get(p['track_id'])
+        if name and 0 <= now - p['at'] <= LISTEN_DAYS * 86400:
+            seconds = max(0.0, p['listened'])
+            heard[name] += (min(seconds, p['duration']) if p['duration'] > 0 else seconds) / 60
+    return heard
+
+
+def artist_affinities(tracks, affinities, evidence, recent, heard=None):
     """Average of the artist's songs, plus a depth bonus for listening across many songs, so an artist you play
     all week is not pulled down by the songs you have not played yet. Dislikes stay as the plain average."""
     mean = group_affinities(tracks, affinities, 'artist', evidence)
@@ -747,8 +762,12 @@ def artist_affinities(tracks, affinities, evidence, recent):
     for t in tracks:
         if t['id'] in recent and t.get('artist'):
             depth[artist_key(t)] += recent[t['id']]
-    return {name: aff if aff <= 0 else (1.0 - 0.6 * ARTIST_DEPTH_WEIGHT) * aff + ARTIST_DEPTH_WEIGHT * math.tanh(max(depth[name], 0.0) / ARTIST_DEPTH_K)
-            for name, aff in mean.items()}
+    scores = {name: aff if aff <= 0 else (1.0 - 0.6 * ARTIST_DEPTH_WEIGHT) * aff + ARTIST_DEPTH_WEIGHT * math.tanh(max(depth[name], 0.0) / ARTIST_DEPTH_K)
+              for name, aff in mean.items()}
+    for name, aff in scores.items():   # time spent this week lifts an artist you already like, never one you skip
+        if aff > 0 and heard and heard.get(name):
+            scores[name] = aff + LISTEN_BOOST_WEIGHT * math.tanh(heard[name] / LISTEN_BOOST_MINUTES) * (1.0 - aff)
+    return scores
 
 
 def group_affinities(tracks, affinities, key, weights=None):
@@ -781,7 +800,7 @@ class Taste:
         self.skip_streaked = set()
         recent = {}
         self.track = track_affinities(self.tracks, self.plays, now, evidence, self.skip_streaked, recent)
-        self.artist = artist_affinities(self.tracks, self.track, evidence, recent)
+        self.artist = artist_affinities(self.tracks, self.track, evidence, recent, listening_minutes(self.tracks, self.plays, now))
         self.genre = group_affinities(self.tracks, self.track, 'genre', evidence)
         self.play_counts = Counter(p['track_id'] for p in self.plays)
         self.hour_moods = hourly_mood_profile(self.tracks, self.plays, now)

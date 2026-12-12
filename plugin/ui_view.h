@@ -96,7 +96,8 @@ struct LyricsData {
     std::vector<LyricLine> lines;
 };
 
-// Standard LRC: [mm:ss.xx] (multiple tags per line), [offset:+/-ms], empty gaps > 8s kept as "\u266A".
+// Standard LRC: [mm:ss.xx] (multiple tags per line), [offset:+/-ms], empty gaps > 8s kept as kLyricsGap (drawn as three dots that fill in before the singer returns).
+constexpr const wchar_t* kLyricsGap = L"\u2022\u2022\u2022";
 bool ParseLrc(const std::string& utf8, LyricsData& out);
 bool ParsePlainLyrics(const std::string& utf8, LyricsData& out);
 // Sources in order: song.lrc, song.txt, dataDir\lyrics\index.tsv.

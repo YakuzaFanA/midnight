@@ -144,6 +144,19 @@ int main(int argc, char** argv)
     GdiplusScope gdiplus;
     View::animations_enabled = false;  // the layout and click tests below expect screens to change at once; animations have their own tests at the end
 
+    {
+        std::string path = __FILE__;
+        std::ifstream source(path.substr(0, path.find_last_of("/\\") + 1) + "ui_view.cpp");
+        CHECK(source.is_open());
+        std::string line, paint;
+        while (std::getline(source, line) && line.find("void View::PaintMiniPlayer(") == std::string::npos) {}
+        while (std::getline(source, line) && line != "}")
+            paint += line + '\n';
+        CHECK(paint.find("Graphics g(&bitmap)") < paint.find("p.MiniPlayer(mouse)") &&
+              paint.find("p.MiniPlayer(mouse)") < paint.find("BitBlt(dc,") &&
+              paint.find("BitBlt(dc,") != std::string::npos);
+    }
+
     View view;
     CHECK(ParseHome(kHome, view.library));
     CHECK(view.library.lists.size() == 5);
@@ -3608,10 +3621,10 @@ int main(int argc, char** argv)
             // 10500: Second line
             // 14500 empty -> next 18500 (gap 4s <= 8s -> stripped)
             // 18500: Short gap stripped
-            // 20500 empty -> next 32500 (gap 12s > 8s -> "\u266A" at 20500)
+            // 20500 empty -> next 32500 (gap 12s > 8s -> dots at 20500)
             // 32500: After eight second empty gap
             // 35500: Chorus line
-            // 35500 -> 48500 (direct gap 13s > 8s -> "\u266A" inserted between)
+            // 35500 -> 48500 (direct gap 13s > 8s -> dots inserted between)
             // 48500: After direct ten second gap
             // 54500: CafÃ© lights (trailing empty stripped)
             CHECK(parsed.lines.size() == 9);
@@ -3619,10 +3632,10 @@ int main(int argc, char** argv)
                 CHECK(parsed.lines[0].timeMs == 6000 && parsed.lines[0].text == L"Chorus line");
                 CHECK(parsed.lines[1].timeMs == 10500 && parsed.lines[1].text == L"Second line");
                 CHECK(parsed.lines[2].timeMs == 18500 && parsed.lines[2].text == L"Short gap stripped");
-                CHECK(parsed.lines[3].timeMs == 20500 && parsed.lines[3].text == L"\u266A");
+                CHECK(parsed.lines[3].timeMs == 20500 && parsed.lines[3].text == kLyricsGap);
                 CHECK(parsed.lines[4].timeMs == 32500 && parsed.lines[4].text == L"After eight second empty gap");
                 CHECK(parsed.lines[5].timeMs == 35500 && parsed.lines[5].text == L"Chorus line");
-                CHECK(parsed.lines[6].text == L"\u266A" && parsed.lines[6].timeMs > 35500 && parsed.lines[6].timeMs < 48500);
+                CHECK(parsed.lines[6].text == kLyricsGap && parsed.lines[6].timeMs > 35500 && parsed.lines[6].timeMs < 48500);
                 CHECK(parsed.lines[7].timeMs == 48500 && parsed.lines[7].text == L"After direct ten second gap");
                 CHECK(parsed.lines[8].timeMs == 54500 && parsed.lines[8].text == L"Caf\u00e9 lights");
             }
@@ -3875,6 +3888,25 @@ int main(int argc, char** argv)
         }
         // Culling: line 0 is scrolled off-screen and has an empty rect
         CHECK(IsRectEmpty(&srects[0]));
+
+        // Mid-gap: the break between 33s and 44s is drawn as dots (look at lyrics_gap.png), then back to 51s
+        {
+            NowPlaying gap = lv.now_playing();
+            for (double pos : {33.3, 36.0, 40.0, 43.9}) {   // start, a third, two thirds, just before the singer
+                gap.position = pos;
+                lv.SetNowPlaying(gap);
+                Render(lv, folder + L"\\lyrics_gap_" + std::to_wstring((int)pos) + L".png");
+            }
+            gap.position = 38.5;
+            lv.SetNowPlaying(gap);
+            Render(lv, folder + L"\\lyrics_gap.png");
+            int gi = lv.active_lyric_line();
+            CHECK(gi >= 0 && gi < (int)lv.lyrics().lines.size() && lv.lyrics().lines[gi].text == kLyricsGap);
+            gap.position = 51.0;
+            lv.SetNowPlaying(gap);
+            Render(lv, folder + L"\\lyrics.png");
+            CHECK(lv.active_lyric_line() == 8);
+        }
 
         // Sub-second SetNowPlaying across a line boundary triggers repaint even within the same integer second
         {
