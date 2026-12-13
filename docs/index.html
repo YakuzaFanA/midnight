@@ -15,7 +15,7 @@ h1 { font-size: 44px; margin: 0 0 8px; }
 p { color: var(--mist); max-width: 60ch; }
 .download { display: inline-block; margin: 20px 0 40px; padding: 12px 26px; border-radius: 999px; background: var(--ember); color: var(--soot); font-weight: 700; text-decoration: none; }
 .download:focus-visible { outline: 2px solid var(--bone); outline-offset: 3px; }
-img { display: block; width: 100%; height: auto; border-radius: 8px; margin: 0 0 28px; background: var(--slate); }
+img, video { display: block; width: 100%; height: auto; border-radius: 8px; margin: 0 0 28px; background: var(--slate); }
 footer { margin-top: 48px; font-size: 14px; color: var(--mist); }
 a { color: var(--bone); }
 </style>
@@ -27,6 +27,8 @@ a { color: var(--bone); }
   <a class="download" href="https://github.com/YakuzaFanA/midnight/releases/latest">Download for Windows</a>
   <img src="img/home.png" alt="Midnight's home screen">
   <img src="img/lyrics.png" alt="Full-screen lyrics">
+  <video src="img/visualizer.mp4" controls preload="metadata" playsinline aria-label="Midnight's visualizer moving with the music"></video>
+  <img src="img/stats.png" alt="Listening stats by week, month, year and all time">
   <footer>Plays your own files. Everything stays on your PC.</footer>
 </main>
 </body>
