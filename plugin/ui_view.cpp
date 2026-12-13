@@ -1,5 +1,6 @@
 #include "ui_text.h"
 #include "ui_view.h"
+#include "album_names.h"
 
 #include <algorithm>
 using std::max;
@@ -20,6 +21,7 @@ using std::min;
 #include <random>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 using namespace Gdiplus;
 
@@ -669,29 +671,6 @@ std::vector<std::wstring> SplitGenresLower(const std::wstring& raw)
     return out;
 }
 
-std::wstring NormArtistKey(const std::wstring& raw)
-{
-    std::wstring s = TrimWideWs(Lower(raw));
-    for (;;) {
-        if (!s.empty() && s.back() == L')') {
-            size_t open = s.rfind(L'(');
-            if (open != std::wstring::npos && open > 0) {
-                s = TrimWideWs(s.substr(0, open));
-                continue;
-            }
-        }
-        if (!s.empty() && s.back() == L']') {
-            size_t open = s.rfind(L'[');
-            if (open != std::wstring::npos && open > 0) {
-                s = TrimWideWs(s.substr(0, open));
-                continue;
-            }
-        }
-        break;
-    }
-    return s;
-}
-
 struct MoodProfile {
     const wchar_t* label;
     const wchar_t* genres[22];
@@ -900,7 +879,7 @@ std::vector<TrackItem> ComputeSmartShufflePicks(const Library& library, const st
             std::wstring key = Lower(tr.path);
             if (wellPlayed)
                 wellPlayedSet.insert(key);
-            if (pl.kind != L"library" && pl.kind != L"dj")
+            if (pl.kind != L"library" && pl.kind != L"dj" && pl.kind != L"frequent")
                 ++listAppearances[key];
             if (inList.count(key) || IsExcludedFromSmartShuffle(tr))
                 continue;
@@ -923,7 +902,7 @@ std::vector<TrackItem> ComputeSmartShufflePicks(const Library& library, const st
             collectFromPlaylist(pl);
     }
     for (const PlaylistItem& pl : library.lists) {
-        if (pl.kind != L"library" && pl.kind != L"dj")
+        if (pl.kind != L"library" && pl.kind != L"dj" && pl.kind != L"frequent")
             collectFromPlaylist(pl);
     }
 
@@ -1962,6 +1941,14 @@ std::wstring ListSaveKey(const PlaylistItem& list)
     return Lower(list.kind + L":" + list.name);
 }
 
+bool PreferArtistName(const std::wstring& candidate, const std::wstring& name)
+{
+    const auto rank = [](const std::wstring& text) {
+        return std::make_pair(text.find_first_of(L"([") != std::wstring::npos, text.size());
+    };
+    return rank(candidate) < rank(name);
+}
+
 bool ContainsFolded(const std::wstring& haystack, const std::wstring& needle)
 {
     if (needle.empty())
@@ -1988,7 +1975,7 @@ void ForEachLibraryTrack(const Library& lib, Fn&& fn)
         if (pl.kind == L"user")
             scan(pl);
     for (const PlaylistItem& pl : lib.lists)
-        if (pl.kind != L"library" && pl.kind != L"user" && pl.kind != L"browse" && pl.kind != L"dj")
+        if (pl.kind != L"library" && pl.kind != L"user" && pl.kind != L"browse" && pl.kind != L"dj" && pl.kind != L"frequent")
             scan(pl);
     for (const PlaylistItem& pl : lib.lists)
         if (pl.kind == L"browse")
@@ -2040,16 +2027,34 @@ PlaylistItem View::BuildLikedPlaylist() const
     return out;
 }
 
+void View::SetArtistMerges(std::map<std::wstring, std::wstring> merges)
+{
+    if (artist_merges_ != merges) {
+        artist_merges_ = std::move(merges);
+        library_entries_valid_ = false;
+    }
+}
+
+std::wstring View::ArtistKey(const std::wstring& artist) const
+{
+    std::wstring key = NormArtistKey(artist);
+    const auto merge = artist_merges_.find(key);
+    return merge == artist_merges_.end() ? key : merge->second;
+}
+
 PlaylistItem View::BuildArtistPlaylist(const std::wstring& artist) const
 {
-    std::wstring trimmed = TrimWideWs(artist);
-    PlaylistItem out{trimmed, L"artist", {}, L"Artist", L""};
+    const std::wstring key = ArtistKey(artist);
+    PlaylistItem out{TrimWideWs(artist), L"artist", {}, L"Artist", L""};
     ForEachLibraryTrack(library, [&](const TrackItem& tr) {
-        if (EqualsIgnoreCase(TrimWideWs(tr.artist), trimmed)) {
-            if (out.cover.empty() && !tr.art.empty())
-                out.cover = tr.art;
-            out.tracks.push_back(tr);
-        }
+        if (ArtistKey(tr.artist) != key)
+            return;
+        std::wstring name = TrimWideWs(tr.artist);
+        if (out.tracks.empty() || PreferArtistName(name, out.name))
+            out.name = std::move(name);
+        if (out.cover.empty() && !tr.art.empty())
+            out.cover = tr.art;
+        out.tracks.push_back(tr);
     });
     return out;
 }
@@ -2057,25 +2062,37 @@ PlaylistItem View::BuildArtistPlaylist(const std::wstring& artist) const
 PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstring& artist) const
 {
     std::wstring trimmedAlbum = TrimWideWs(album);
+    const std::wstring key = AlbumKey(trimmedAlbum);
     std::wstring trimmedArtist = TrimWideWs(artist);
+    const std::wstring artistKey = ArtistKey(trimmedArtist);
     PlaylistItem out{trimmedAlbum, L"album", {}, trimmedArtist.empty() ? L"Album" : trimmedArtist, L""};
-    std::wstring firstArtist;
+    std::wstring firstArtist, firstArtistKey;
     bool mixedArtists = false;
     ForEachLibraryTrack(library, [&](const TrackItem& tr) {
-        if (!EqualsIgnoreCase(TrimWideWs(tr.album), trimmedAlbum))
+        std::wstring name = TrimWideWs(tr.album);
+        if (name.empty() || AlbumKey(name) != key)
             return;
+        std::wstring ta = TrimWideWs(tr.artist);
+        const std::wstring trackArtistKey = ArtistKey(ta);
+        if (!trimmedArtist.empty() && trackArtistKey != artistKey)
+            return;
+        if (out.tracks.empty() || name.size() < out.name.size())
+            out.name = std::move(name);
         if (out.cover.empty() && !tr.art.empty())
             out.cover = tr.art;
-        std::wstring ta = TrimWideWs(tr.artist);
         if (!ta.empty()) {
-            if (firstArtist.empty())
+            if (firstArtist.empty()) {
                 firstArtist = ta;
-            else if (!EqualsIgnoreCase(firstArtist, ta))
+                firstArtistKey = trackArtistKey;
+            } else if (firstArtistKey != trackArtistKey) {
                 mixedArtists = true;
+            } else if (PreferArtistName(ta, firstArtist)) {
+                firstArtist = ta;
+            }
         }
         out.tracks.push_back(tr);
     });
-    if (trimmedArtist.empty() && !firstArtist.empty())
+    if (!firstArtist.empty())
         out.subtitle = mixedArtists ? L"Various artists" : firstArtist;
     if (readAlbumTags) {
         for (TrackItem& track : out.tracks) {
@@ -2084,6 +2101,14 @@ PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstr
         }
     }
     if (!out.albumTagsPending) {
+        std::set<std::tuple<unsigned, unsigned, std::wstring>> seen;
+        out.tracks.erase(std::remove_if(out.tracks.begin(), out.tracks.end(), [&](const TrackItem& track) {
+            if (!track.trackNumber)
+                return false;
+            std::wstring title = TrackTitleKey(track.title);
+            return !title.empty() &&
+                   !seen.emplace(std::max(1u, track.discNumber), track.trackNumber, std::move(title)).second;
+        }), out.tracks.end());
         std::stable_sort(out.tracks.begin(), out.tracks.end(), [](const TrackItem& a, const TrackItem& b) {
             if (!a.trackNumber || !b.trackNumber)
                 return a.trackNumber && !b.trackNumber;
@@ -2094,39 +2119,59 @@ PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstr
     return out;
 }
 
-std::vector<std::pair<std::wstring, std::wstring>> View::CollectAlbums() const
+std::vector<View::AlbumEntry> View::CollectAlbums(
+    const std::function<bool(const std::wstring&, const std::wstring&)>& matches) const
 {
-    std::vector<std::pair<std::wstring, std::wstring>> out;
+    std::vector<AlbumEntry> out;
     std::map<std::wstring, size_t> indexByAlbum;
     ForEachLibraryTrack(library, [&](const TrackItem& tr) {
         std::wstring al = TrimWideWs(tr.album);
         if (al.empty())
             return;
-        std::wstring key = Lower(al);
         std::wstring ar = TrimWideWs(tr.artist);
-        auto it = indexByAlbum.find(key);
-        if (it == indexByAlbum.end()) {
-            indexByAlbum[key] = out.size();
-            out.emplace_back(al, ar);
-        } else if (out[it->second].second.empty() && !ar.empty()) {
-            out[it->second].second = ar;
+        auto spot = indexByAlbum.emplace(AlbumKey(al), out.size());
+        if (spot.second) {
+            const bool matched = matches(al, ar);
+            out.push_back({std::move(al), std::move(ar), tr.art, matched});
+        } else {
+            AlbumEntry& entry = out[spot.first->second];
+            entry.matches = entry.matches || matches(al, ar);
+            if (al.size() < entry.name.size())
+                entry.name = std::move(al);
+            if (entry.artist.empty())
+                entry.artist = std::move(ar);
+            if (entry.cover.empty())
+                entry.cover = tr.art;
         }
     });
+    out.erase(std::remove_if(out.begin(), out.end(), [](const AlbumEntry& album) { return !album.matches; }), out.end());
     return out;
 }
 
-std::vector<std::wstring> View::CollectArtists() const
+std::vector<View::ArtistEntry> View::CollectArtists(
+    const std::function<bool(const std::wstring&)>& matches) const
 {
-    std::vector<std::wstring> out;
-    std::set<std::wstring> seen;
+    std::vector<ArtistEntry> out;
+    std::map<std::wstring, size_t> indexByArtist;
     ForEachLibraryTrack(library, [&](const TrackItem& tr) {
-        std::wstring ar = TrimWideWs(tr.artist);
-        if (ar.empty())
+        std::wstring name = TrimWideWs(tr.artist);
+        std::wstring key = ArtistKey(name);
+        if (key.empty())
             return;
-        std::wstring key = Lower(ar);
-        if (seen.insert(key).second)
-            out.push_back(ar);
+        auto spot = indexByArtist.emplace(std::move(key), out.size());
+        if (spot.second) {
+            const bool matched = matches(name);
+            out.push_back({std::move(name), tr.art, matched});
+        } else {
+            ArtistEntry& entry = out[spot.first->second];
+            entry.matches = entry.matches || matches(name);
+            if (PreferArtistName(name, entry.name))
+                entry.name = std::move(name);
+            if (entry.cover.empty())
+                entry.cover = tr.art;
+        }
     });
+    out.erase(std::remove_if(out.begin(), out.end(), [](const ArtistEntry& artist) { return !artist.matches; }), out.end());
     return out;
 }
 
@@ -2322,47 +2367,42 @@ std::vector<View::LibraryEntry> View::BuildLibraryEntriesFresh() const
         }
     }
 
-    // One walk finds every album's and artist's first cover: a walk for each of them made typing in the search lag
-    std::map<std::wstring, std::wstring> albumArt, artistArt;
-    if (wantAlbums || wantArtists)
-        ForEachLibraryTrack(library, [&](const TrackItem& tr) {
-            if (tr.art.empty())
-                return;
-            albumArt.emplace(Lower(TrimWideWs(tr.album)), tr.art);
-            artistArt.emplace(Lower(TrimWideWs(tr.artist)), tr.art);
-        });
-
     if (wantAlbums) {
-        for (const auto& pair : CollectAlbums()) {
+        auto matches = [&](const std::wstring& name, const std::wstring& artist) {
+            return ContainsFolded(name, library_query_) ||
+                   ContainsFolded(artist.empty() ? L"Album" : L"Album \x2022 " + artist, library_query_);
+        };
+        for (const AlbumEntry& album : CollectAlbums(matches)) {
             LibraryEntry e;
             e.kind = LibraryEntry::Kind::Album;
             e.listIndex = kAlbumList;
-            e.name = pair.first;
-            e.artist = pair.second;
-            e.album = pair.first;
-            e.subtitle = pair.second.empty() ? L"Album" : (L"Album \x2022 " + pair.second);
-            const auto art = albumArt.find(Lower(pair.first));
-            if (art != albumArt.end())
-                e.arts.push_back(art->second);
+            e.name = album.name;
+            e.artist = album.artist;
+            e.album = album.name;
+            e.subtitle = album.artist.empty() ? L"Album" : (L"Album \x2022 " + album.artist);
+            if (!album.cover.empty())
+                e.arts.push_back(album.cover);
             e.isPlaying = false;
-            pushIfMatch(std::move(e));
+            out.push_back(std::move(e));
         }
     }
 
     if (wantArtists) {
-        for (const std::wstring& artist : CollectArtists()) {
+        auto matches = [&](const std::wstring& name) {
+            return ContainsFolded(name, library_query_) || ContainsFolded(L"Artist", library_query_);
+        };
+        for (const ArtistEntry& artist : CollectArtists(matches)) {
             LibraryEntry e;
             e.kind = LibraryEntry::Kind::Artist;
             e.listIndex = kArtistList;
-            e.name = artist;
-            e.artist = artist;
+            e.name = artist.name;
+            e.artist = artist.name;
             e.subtitle = L"Artist";
             e.roundCover = true;
-            const auto art = artistArt.find(Lower(artist));
-            if (art != artistArt.end())
-                e.arts.push_back(art->second);
+            if (!artist.cover.empty())
+                e.arts.push_back(artist.cover);
             e.isPlaying = false;
-            pushIfMatch(std::move(e));
+            out.push_back(std::move(e));
         }
     }
 
@@ -3877,6 +3917,47 @@ bool View::TypeRenameChar(wchar_t ch, Action* action)
     return true;
 }
 
+// A token has no spaces, so spaces and control keys are not typed into it.
+bool View::TypeScrobbleChar(wchar_t ch)
+{
+    if (!scrobble_focus_)
+        return false;
+    std::wstring& field = scrobble_token_;
+    if (ch == L'\b') {
+        if (field.empty())
+            return false;
+        field.pop_back();
+        return true;
+    }
+    if (ch <= 32 || ch == 127 || field.size() >= 64)
+        return false;
+    field.push_back(ch);
+    return true;
+}
+
+bool View::ScrobblePaste(const std::wstring& text)
+{
+    bool changed = false;
+    for (wchar_t ch : text)
+        changed = (ch > 32 && TypeScrobbleChar(ch)) || changed;
+    return changed;
+}
+
+bool View::ClearScrobbleField()
+{
+    if (!scrobble_focus_ || scrobble_token_.empty())
+        return false;
+    scrobble_token_.clear();
+    return true;
+}
+
+void View::ScrobbleLoggedIn(const std::wstring& user)
+{
+    scrobble_token_.clear();
+    scrobble_focus_ = 0;
+    scrobble = {ScrobbleState::Idle, true, true, user, {}};
+}
+
 bool View::RenameClear(Action* action)
 {
     if (action)
@@ -4179,12 +4260,31 @@ bool View::Wheel(int delta)
     return changed;
 }
 
+bool View::DragScrollbar(int y)
+{
+    for (const ScrollBar& bar : scrollbars_) {
+        if (bar.scroll != drag_scroll_)
+            continue;
+        const float trackH = (float)(bar.area.bottom - bar.area.top) - 8.0f;
+        const float thumbH = std::max(32.0f, trackH * bar.view / bar.content);
+        const float room = trackH - thumbH;
+        const float at = room > 0 ? ((float)(y - drag_grab_) - ((float)bar.area.top + 4.0f)) / room : 0.0f;
+        const int next = (int)std::lround(std::clamp(at, 0.0f, 1.0f) * (bar.content - bar.view));
+        const bool changed = next != *bar.scroll;
+        *bar.scroll = next;
+        return changed;
+    }
+    return false;
+}
+
 bool View::MouseMove(int x, int y, Action* action)
 {
     if (action)
         *action = {};
     POINT before = mouse_;
     mouse_ = {x, y};
+    if (drag_ == Drag::Scrollbar)
+        return DragScrollbar(y);
     if (drag_ == Drag::Seek) {
         if (now_.duration > 0.0) {
             double nextPos = SliderFraction(x, seek_rect_) * now_.duration;
@@ -4306,6 +4406,11 @@ bool View::MouseUp(int x, int y, Action* action)
 {
     *action = {};
     mouse_ = {x, y};
+    if (drag_ == Drag::Scrollbar) {
+        drag_ = Drag::None;
+        drag_scroll_ = nullptr;
+        return true;
+    }
     if (drag_ == Drag::Seek) {
         drag_ = Drag::None;
         if (now_.duration > 0.0) {
@@ -4411,6 +4516,7 @@ bool View::Click(int x, int y, Action* action)
 {
     *action = {};
     search_focused_ = false;
+    scrobble_focus_ = 0;
     CancelRowDrag();
     POINT p{x, y};
     if (renaming_list_ >= 0) {
@@ -4658,6 +4764,21 @@ bool View::Click(int x, int y, Action* action)
             return false;
         }
         CloseSleepMenu();
+        return true;
+    }
+
+    for (int i = (int)scrollbars_.size() - 1; i >= 0; --i) {
+        const ScrollBar& bar = scrollbars_[i];
+        if (!PtInRect(&bar.strip, p))
+            continue;
+        const float trackH = (float)(bar.area.bottom - bar.area.top) - 8.0f;
+        const float thumbH = std::max(32.0f, trackH * bar.view / bar.content);
+        const float thumbTop = (float)bar.area.top + 4.0f + (trackH - thumbH) * *bar.scroll / (bar.content - bar.view);
+        drag_ = Drag::Scrollbar;
+        drag_scroll_ = bar.scroll;
+        // on the thumb it moves with the pointer from where it was taken; on the track the thumb's middle goes to the pointer
+        drag_grab_ = (y >= thumbTop && y <= thumbTop + thumbH) ? (int)(y - thumbTop) : (int)(thumbH / 2);
+        DragScrollbar(y);
         return true;
     }
 
@@ -4925,6 +5046,25 @@ bool View::Click(int x, int y, Action* action)
             animations_enabled = settings_.animations;
             *action = {Action::ToggleAnimations};
             break;
+        case Nav::FocusScrobbleToken:
+            scrobble_focus_ = 1;
+            return true;
+        case Nav::ScrobbleConnect:
+            scrobble.step = ScrobbleState::Working;
+            scrobble.error.clear();
+            *action = hit.action;
+            return true;
+        case Nav::ScrobbleSetOn:
+            scrobble.on = !scrobble.on;
+            *action = {Action::ScrobbleSetOn, -1, scrobble.on ? 1 : 0};
+            return true;
+        case Nav::ScrobbleDisconnect:
+            scrobble = {};
+            *action = {Action::ScrobbleDisconnect};
+            return true;
+        case Nav::OpenScrobbleTokenPage:
+            *action = {Action::OpenLink, -1, -1, -1, L"https://listenbrainz.org/settings/"};
+            return true;
         case Nav::ToggleDiscord:
             settings_.discord = !settings_.discord;
             *action = {Action::ToggleDiscord};
@@ -5137,14 +5277,9 @@ bool View::Click(int x, int y, Action* action)
         case Nav::OpenArtist:
             OpenArtistPage(hit.action.path);
             return true;
-        case Nav::OpenAlbum: {
-            size_t tab = hit.action.path.find(L'\t');
-            if (tab == std::wstring::npos)
-                OpenAlbumPage(hit.action.path);
-            else
-                OpenAlbumPage(hit.action.path.substr(0, tab), hit.action.path.substr(tab + 1));
+        case Nav::OpenAlbum:
+            OpenAlbumPage(hit.action.path);
             return true;
-        }
         case Nav::ToggleShowAllShelf:
             expanded_shelf_ = (expanded_shelf_ == hit.action.list) ? -1 : hit.action.list;
             return true;
@@ -5384,6 +5519,10 @@ bool View::KeyDown(WORD key, Action* action)
         *action = {Action::ToggleLyrics, -1, -1, -1};
         return true;
     }
+    if (scrobble_focus_ && key == VK_ESCAPE) {
+        scrobble_focus_ = 0;
+        return true;
+    }
     if (renaming_list_ >= 0) {
         if (key == VK_ESCAPE) {
             CancelRename();
@@ -5460,6 +5599,44 @@ std::wstring HomeGreeting(int hour, int weekday, int yearDay)
     return pool[(size_t)(((yearDay % 366) + 366) % 366) % pool.size()];
 }
 
+std::wstring HomeRowTitle(int day)
+{
+    static const wchar_t* const kTitles[10] = {
+        L"Jump back in",
+        L"Get your groove back on",
+        L"Let's jump in",
+        L"Where were we?",
+        L"Run it back",
+        L"Pick up where you left off",
+        L"Back for more",
+        L"Your usual",
+        L"Press play on these",
+        L"Right where you left it",
+    };
+    return kTitles[((day % 10) + 10) % 10];
+}
+
+namespace {
+
+int LocalDayNow()
+{
+    time_t now = time(nullptr);
+    tm local{};
+    if (localtime_s(&local, &now) != 0)
+        return 0;
+    int y = local.tm_year + 1900;
+    int m = local.tm_mon + 1;
+    int d = local.tm_mday;
+    y -= m <= 2 ? 1 : 0;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    int yoe = y - era * 400;
+    int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+}  // namespace
+
 int View::Greeting() const
 {
     time_t now = time(nullptr);
@@ -5510,10 +5687,16 @@ struct Painter {
     }
 
     // Thin overlay thumb on the right edge of a scrolling area; it widens and brightens when the pointer is near it.
-    void ScrollThumb(const RECT& area, int scroll, int content, int view)
+    void ScrollThumb(const RECT& area, int scroll, int content, int view, int* target = nullptr)
     {
         if (view <= 0 || content <= view)
             return;
+        if (target) {  // the strip can be clicked and dragged
+            RECT strip = Rc((float)area.right - 14.0f, (float)area.top, 14.0f, (float)(area.bottom - area.top));
+            v.scrollbars_.push_back({strip, area, target, content, view});
+            if (target == &v.scroll_)
+                v.scrollbar_main_rect_ = strip;
+        }
         float trackH = (float)(area.bottom - area.top) - 8.0f;
         float thumbH = std::max(32.0f, trackH * view / content);
         float top = (float)area.top + 4.0f + (trackH - thumbH) * scroll / (content - view);
@@ -6065,20 +6248,14 @@ struct Painter {
         }
         AddHit(avatarRc, true, View::Nav::ProfileMenu, {}, false);
 
-        // Center: Home, search with Browse, and listening stats.
+        // Center: Home and search with Browse.
         float minLeft = (float)fwdRc.right + 12.0f;
         float maxRight = (float)avatarRc.left - 12.0f;
         float availCenter = maxRight - minLeft;
         const float homeSize = 40.0f;
         const float homeGap = 8.0f;
-        const wchar_t* statsLabel = L"Your music stats";
-        float statsLabelW = std::ceil(Measure(statsLabel, 13.0f, true)) + 48.0f;
-        float statsW = 0;
-        if (availCenter >= homeSize + 2 * homeGap + 80.0f + 40.0f)
-            statsW = availCenter >= homeSize + 2 * homeGap + 280.0f + statsLabelW ? statsLabelW : 40.0f;
-        float statsSpace = statsW > 0 ? homeGap + statsW : 0;
-        float pillW = std::min(440.0f, std::max(80.0f, availCenter - homeSize - homeGap - statsSpace));
-        float groupW = homeSize + homeGap + pillW + statsSpace;
+        float pillW = std::min(440.0f, std::max(80.0f, availCenter - homeSize - homeGap));
+        float groupW = homeSize + homeGap + pillW;
         float groupLeft = tb.left + (bw - groupW) * 0.5f;
         groupLeft = std::max(minLeft, std::min(groupLeft, maxRight - groupW));
 
@@ -6148,23 +6325,6 @@ struct Painter {
         if (!IsRectEmpty(&v.search_clear_rect_))
             AddHit(v.search_clear_rect_, true, View::Nav::ClearSearch, {}, false);
         AddHit(browseRc, true, View::Nav::Browse, {}, false);
-
-        if (statsW > 0) {
-            RECT rc = Rc((float)searchRc.right + homeGap, cy - pillH * 0.5f, statsW, pillH);
-            v.stats_btn_rect_ = rc;
-            bool hover = Hover(rc);
-            bool active = v.page_ == View::Page::Stats;
-            Fill(F(rc), hover || active ? Mix(t.surface2, t.text, hover ? 0.08 : 0.0) : t.surface, pillH * 0.5f);
-            SolidBrush icon(Col(active ? Theme{}.accent : hover ? t.text : t.subtext));
-            for (int bar = 0; bar < 3; ++bar) {
-                float height = 6.0f + bar * 4.0f;
-                g.FillRectangle(&icon, rc.left + 12.0f + bar * 6.0f, cy + 7.0f - height, 4.0f, height);
-            }
-            if (statsW > pillH)
-                Text(statsLabel, 13.0f, true, t.text, RectF(rc.left + 36.0f, (REAL)rc.top, statsW - 44.0f, pillH),
-                     StringAlignmentNear, StringAlignmentCenter);
-            AddHit(rc, true, View::Nav::OpenStats, {}, false);
-        }
     }
 
     // The playlist or search the user opened from the Visualizer page: it takes the place of the library list
@@ -6206,7 +6366,7 @@ struct Painter {
             int endList = libIdx >= 0 ? libIdx + 1 : (int)v.library.lists.size();
             std::set<std::wstring> seen;
             for (int i = firstList; i < endList; ++i) {
-                if (libIdx < 0 && v.library.lists[i].kind == L"browse")
+                if (libIdx < 0 && (v.library.lists[i].kind == L"browse" || v.library.lists[i].kind == L"frequent"))
                     continue;
                 for (int j = 0; j < (int)v.library.lists[i].tracks.size(); ++j) {
                     const TrackItem& tr = v.library.lists[i].tracks[j];
@@ -6262,7 +6422,7 @@ struct Painter {
                 AddHit(clipped, false, View::Nav::SelectRow, {Action::PlayTrack, ref.first, ref.second, -1, tr.path}, false);
             }
         }
-        ScrollThumb(listArea, v.side_scroll_, v.side_content_height_, v.sidebar_view_height_);
+        ScrollThumb(listArea, v.side_scroll_, v.side_content_height_, v.sidebar_view_height_, &v.side_scroll_);
         g.Restore(listState);
     }
 
@@ -6316,9 +6476,9 @@ struct Painter {
                     bool active = (e.kind == View::LibraryEntry::Kind::Liked && v.page_ == View::Page::Liked) ||
                                   (e.kind == View::LibraryEntry::Kind::Dj && v.page_ == View::Page::Dj) ||
                                   (e.kind == View::LibraryEntry::Kind::Album && v.page_ == View::Page::Album &&
-                                   EqualsIgnoreCase(v.current_album_, e.album)) ||
+                                   AlbumKey(v.current_album_) == AlbumKey(e.album)) ||
                                   (e.kind == View::LibraryEntry::Kind::Artist && v.page_ == View::Page::Artist &&
-                                   EqualsIgnoreCase(v.current_artist_, e.artist)) ||
+                                   v.ArtistKey(v.current_artist_) == v.ArtistKey(e.artist)) ||
                                   ((e.kind == View::LibraryEntry::Kind::UserPlaylist ||
                                     e.kind == View::LibraryEntry::Kind::LibrarySongs ||
                                     e.kind == View::LibraryEntry::Kind::Mix) &&
@@ -6356,7 +6516,7 @@ struct Painter {
                             AddHit(clipped, true, View::Nav::OpenLibrary, {}, false);
                         } else if (e.kind == View::LibraryEntry::Kind::Album) {
                             AddHit(clipped, true, View::Nav::OpenAlbum,
-                                   {Action::None, -1, -1, -1, e.album + L"\t" + e.artist}, false);
+                                   {Action::None, -1, -1, -1, e.album}, false);
                         } else if (e.kind == View::LibraryEntry::Kind::Artist) {
                             AddHit(clipped, true, View::Nav::OpenArtist, {Action::None, -1, -1, -1, e.artist}, false);
                         } else {
@@ -6372,7 +6532,7 @@ struct Painter {
             int slimit = std::max(0, v.sidebar_content_height_ - v.sidebar_view_height_);
             if (v.sidebar_scroll_ > slimit)
                 v.sidebar_scroll_ = slimit;
-            ScrollThumb(listArea, v.sidebar_scroll_, v.sidebar_content_height_, v.sidebar_view_height_);
+            ScrollThumb(listArea, v.sidebar_scroll_, v.sidebar_content_height_, v.sidebar_view_height_, &v.sidebar_scroll_);
             g.Restore(listState);
             g.Restore(sidebarState);
             return;
@@ -6500,9 +6660,9 @@ struct Painter {
                 bool active = (e.kind == View::LibraryEntry::Kind::Liked && v.page_ == View::Page::Liked) ||
                               (e.kind == View::LibraryEntry::Kind::Dj && v.page_ == View::Page::Dj) ||
                               (e.kind == View::LibraryEntry::Kind::Album && v.page_ == View::Page::Album &&
-                               EqualsIgnoreCase(v.current_album_, e.album)) ||
+                               AlbumKey(v.current_album_) == AlbumKey(e.album)) ||
                               (e.kind == View::LibraryEntry::Kind::Artist && v.page_ == View::Page::Artist &&
-                               EqualsIgnoreCase(v.current_artist_, e.artist)) ||
+                               v.ArtistKey(v.current_artist_) == v.ArtistKey(e.artist)) ||
                               ((e.kind == View::LibraryEntry::Kind::UserPlaylist ||
                                 e.kind == View::LibraryEntry::Kind::LibrarySongs ||
                                 e.kind == View::LibraryEntry::Kind::Mix) &&
@@ -6544,7 +6704,7 @@ struct Painter {
                         AddHit(clipped, true, View::Nav::OpenLibrary, {}, false);
                     } else if (e.kind == View::LibraryEntry::Kind::Album) {
                         AddHit(clipped, true, View::Nav::OpenAlbum,
-                               {Action::None, -1, -1, -1, e.album + L"\t" + e.artist}, false);
+                               {Action::None, -1, -1, -1, e.album}, false);
                     } else if (e.kind == View::LibraryEntry::Kind::Artist) {
                         AddHit(clipped, true, View::Nav::OpenArtist, {Action::None, -1, -1, -1, e.artist}, false);
                     } else {
@@ -6560,7 +6720,7 @@ struct Painter {
         int slimit = std::max(0, v.sidebar_content_height_ - v.sidebar_view_height_);
         if (v.sidebar_scroll_ > slimit)
             v.sidebar_scroll_ = slimit;
-        ScrollThumb(listArea, v.sidebar_scroll_, v.sidebar_content_height_, v.sidebar_view_height_);
+        ScrollThumb(listArea, v.sidebar_scroll_, v.sidebar_content_height_, v.sidebar_view_height_, &v.sidebar_scroll_);
 
         g.Restore(listState);
         g.Restore(sidebarState);
@@ -6875,41 +7035,28 @@ struct Painter {
         return count + L", " + std::to_wstring(mins) + L" min";
     }
 
-    void ListTile(int index, RectF r)
+    void SongTile(int listIndex, int trackIndex, RectF r)
     {
-        const PlaylistItem& list = v.library.lists[index];
+        const TrackItem& tr = v.library.lists[listIndex].tracks[trackIndex];
         RECT rc = Rc(r.X, r.Y, r.Width, r.Height);
         bool hover = Hover(rc);
         Fill(r, hover ? Mix(t.surface2, t.text, 0.08) : t.surface2, 6.0f);
+        std::wstring title = tr.title.empty() ? tr.path : tr.title;
         RectF cov(r.X, r.Y, r.Height, r.Height);
-        if (list.kind == L"dj")
-            DjCover(cov, 6.0f, 20.0f);
-        else
-            Cover(CoverKey(list), cov, 6.0f, ArtsOf(list));
+        Cover(title, cov, 6.0f, tr.art.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>{tr.art});
         float textX = r.X + r.Height + 12.0f;
         float textW = std::max(20.0f, r.Width - r.Height - 52.0f);
-        Text(list.name, 14.0f, true, t.text, RectF(textX, r.Y, textW, r.Height), StringAlignmentNear, StringAlignmentCenter);
+        Text(title, 14.0f, true, t.text, RectF(textX, r.Y, textW, r.Height), StringAlignmentNear, StringAlignmentCenter);
         RectF playRect(r.GetRight() - 40.0f, r.Y + (r.Height - 32.0f) * 0.5f, 32.0f, 32.0f);
         RECT playRc = Rc(playRect.X, playRect.Y, playRect.Width, playRect.Height);
-        bool djWait = (list.kind == L"dj" && !v.dj_.ready);
-        if (djWait) {
-            GraphicsPath dim;
-            RoundPath(dim, r, 6.0f);
-            SolidBrush veil(Color(150, 15, 23, 48));
-            g.FillPath(&veil, &dim);
-        } else if (hover) {
+        if (hover)
             PlayButton(playRect, Hover(playRc));
-        }
         RECT clipped{};
         if (IntersectRect(&clipped, &rc, &v.main_))
             v.shortcut_tile_rects_.push_back(clipped);
-        if (list.kind == L"dj") {
-            if (!djWait)
-                AddHit(rc, true, View::Nav::ActivateDj, {Action::ActivateDj, index, 0}, true);
-        } else {
-            AddHit(rc, true, View::Nav::OpenList, {Action::None, index, -1}, true);
-            AddHit(playRc, false, View::Nav::Home, {Action::PlayList, index, 0}, true);
-        }
+        // PlayList always starts at the top of the list, so a tile plays its own song with PlayTrack
+        AddHit(rc, false, View::Nav::Home, {Action::PlayTrack, listIndex, trackIndex, -1, tr.path}, true);
+        AddHit(playRc, false, View::Nav::Home, {Action::PlayTrack, listIndex, trackIndex, -1, tr.path}, true);
     }
 
     void Card(const std::wstring& name, const std::wstring& sub, RectF r, bool navigates, Action action, int openList,
@@ -7197,6 +7344,7 @@ struct Painter {
             y += 48;
         }
 
+        std::vector<int> frequent = ListsOfKind({L"frequent"});
         std::vector<int> djLists = ListsOfKind({L"dj"});
         std::vector<int> dailyMixes = ListsOfKind({L"daily", L"discover"});
         std::vector<int> moodMixes = ListsOfKind({L"mood"});
@@ -7210,31 +7358,23 @@ struct Painter {
         if (madeForYou.empty())
             madeForYou = moodMixes;
 
-        std::vector<int> quick;
-        for (int idx : madeForYou)
-            quick.push_back(idx);
-        for (int idx : moodMixes)
-            if (std::find(quick.begin(), quick.end(), idx) == quick.end())
-                quick.push_back(idx);
-        for (int idx : userAndLib)
-            if (std::find(quick.begin(), quick.end(), idx) == quick.end())
-                quick.push_back(idx);
-
-        if (quick.empty() && browse.empty() && recent.empty()) {
+        if (frequent.empty() && madeForYou.empty() && moodMixes.empty() && userAndLib.empty() && browse.empty() && recent.empty()) {
             Text(L"Add songs or a music folder to start building your library.", 14.0f, false, t.subtext,
                  RectF((REAL)x0, (REAL)y, (REAL)cw, 24.0f));
             y += 40;
             return;
         }
 
-        if (!quick.empty()) {
+        if (!frequent.empty()) {
+            const int listIndex = frequent[0];
+            const int trackCount = (int)v.library.lists[listIndex].tracks.size();
+            ShelfHeading(HomeRowTitle(LocalDayNow()));
             int columns = Columns(220, 4, 8);
             float w = (float)(cw - (columns - 1) * 8) / columns;
-            int count = std::min<int>(columns * 2, (int)quick.size());
+            int count = std::min(columns, trackCount);
             for (int n = 0; n < count; ++n)
-                ListTile(quick[n], RectF((float)x0 + (n % columns) * (w + 8), (float)y + (n / columns) * (kTileHeight + 8),
-                                         w, (REAL)kTileHeight));
-            y += ((count - 1) / columns + 1) * (kTileHeight + 8) + 18;
+                SongTile(listIndex, n, RectF((float)x0 + n * (w + 8), (float)y, w, (REAL)kTileHeight));
+            y += kTileHeight + 26;
         }
 
         if (!madeForYou.empty()) {
@@ -7262,7 +7402,7 @@ struct Painter {
             if (std::find(jumpBack.begin(), jumpBack.end(), idx) == jumpBack.end())
                 jumpBack.push_back(idx);
         if (!jumpBack.empty()) {
-            ShelfHeading(L"Jump back in", 3, (int)jumpBack.size() > Columns(kCardWidth, 8, 12));
+            ShelfHeading(L"Your playlists", 3, (int)jumpBack.size() > Columns(kCardWidth, 8, 12));
             Cards(jumpBack, v.expanded_shelf_ == 3);
         }
     }
@@ -7302,7 +7442,7 @@ struct Painter {
         int firstList = libIdx >= 0 ? libIdx : 0;
         int endList = libIdx >= 0 ? libIdx + 1 : (int)v.library.lists.size();
         for (int i = firstList; i < endList; ++i) {
-            if (libIdx < 0 && v.library.lists[i].kind == L"browse")
+            if (libIdx < 0 && (v.library.lists[i].kind == L"browse" || v.library.lists[i].kind == L"frequent"))
                 continue;
             for (int j = 0; j < (int)v.library.lists[i].tracks.size(); ++j) {
                 const TrackItem& tr = v.library.lists[i].tracks[j];
@@ -7315,39 +7455,10 @@ struct Painter {
             }
         }
 
-        // One walk of the library finds the artists and albums with their first covers: a walk per card made typing lag.
-        struct Found {
-            std::wstring name, artist, cover;
-        };
-        std::vector<Found> artists, albums;
-        std::map<std::wstring, size_t> artistAt, albumAt;
-        auto add = [](std::vector<Found>& list, std::map<std::wstring, size_t>& at, const std::wstring& name) -> Found* {
-            if (name.empty())
-                return nullptr;
-            auto spot = at.emplace(Lower(name), list.size());
-            if (spot.second)
-                list.push_back({name, {}, {}});
-            return &list[spot.first->second];
-        };
-        ForEachLibraryTrack(v.library, [&](const TrackItem& tr) {
-            const std::wstring artist = TrimWideWs(tr.artist);
-            if (Found* found = add(artists, artistAt, artist))
-                if (found->cover.empty())
-                    found->cover = tr.art;
-            if (Found* found = add(albums, albumAt, TrimWideWs(tr.album))) {
-                if (found->artist.empty())
-                    found->artist = artist;
-                if (found->cover.empty())
-                    found->cover = tr.art;
-            }
+        const auto matchedArtists = v.CollectArtists(matchesWords);
+        const auto matchedAlbums = v.CollectAlbums([&](const std::wstring& name, const std::wstring& artist) {
+            return matchesWords(name + L" " + artist);
         });
-        std::vector<Found> matchedArtists, matchedAlbums;
-        for (const Found& found : artists)
-            if (matchesWords(found.name))
-                matchedArtists.push_back(found);
-        for (const Found& found : albums)
-            if (matchesWords(found.name + L" " + found.artist))
-                matchedAlbums.push_back(found);
 
         Heading(L"Songs", 24);
         if (refs.empty()) {
@@ -7365,7 +7476,7 @@ struct Painter {
             float h = (w - 16.0f) + 8.0f + 10.0f + 20.0f + 2.0f + 36.0f + 8.0f;
             int count = std::min<int>(cols, (int)matchedArtists.size());
             for (int n = 0; n < count; ++n) {
-                const Found& found = matchedArtists[n];
+                const View::ArtistEntry& found = matchedArtists[n];
                 Card(found.name, L"Artist", RectF((float)x0 + n * (w + 12.0f), (float)y, w, h), true, {}, -1,
                      found.cover.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>{found.cover}, found.name,
                      true, View::Nav::OpenArtist, found.name);
@@ -7380,11 +7491,11 @@ struct Painter {
             float h = (w - 16.0f) + 8.0f + 10.0f + 20.0f + 2.0f + 36.0f + 8.0f;
             int count = std::min<int>(cols, (int)matchedAlbums.size());
             for (int n = 0; n < count; ++n) {
-                const Found& found = matchedAlbums[n];
+                const View::AlbumEntry& found = matchedAlbums[n];
                 Card(found.name, found.artist.empty() ? L"Album" : found.artist,
                      RectF((float)x0 + n * (w + 12.0f), (float)y, w, h), true, {}, -1,
                      found.cover.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>{found.cover}, found.name,
-                     false, View::Nav::OpenAlbum, found.name + L"\t" + found.artist);
+                     false, View::Nav::OpenAlbum, found.name);
             }
             y += (int)h + 18;
         }
@@ -7784,6 +7895,77 @@ struct Painter {
         y += 256;
     }
 
+    // The token box: with the typing it has a ring and a caret, and the token shows as dots
+    RECT ScrobbleBox(const wchar_t* hint, const std::wstring& text, bool secret, bool focused, float panelW, View::Nav nav)
+    {
+        RECT rc = Rc((float)x0 + 16.0f, (float)y, panelW - 32.0f, 40.0f);
+        RectF box = F(rc);
+        Fill(box, Mix(t.surface, t.text, 0.08), 8.0f);
+        if (focused) {
+            Pen ring(Col(kHarbor), 1.6f);
+            GraphicsPath ringPath;
+            RoundPath(ringPath, box, 8.0f);
+            g.DrawPath(&ring, &ringPath);
+        }
+        const std::wstring shown = secret ? std::wstring(text.size(), L'\x2022') : text;
+        Text(text.empty() ? std::wstring(hint) : shown, 14.0f, false, text.empty() ? t.subtext : t.text,
+             RectF(box.X + 12.0f, box.Y, box.Width - 24.0f, box.Height), StringAlignmentNear, StringAlignmentCenter);
+        if (focused) {
+            float caretX = box.X + 12.0f + std::min(box.Width - 26.0f, CaretOffset(shown, 14.0f, false));
+            SolidBrush caretBrush(Col(t.text));
+            g.FillRectangle(&caretBrush, caretX, box.Y + 10.0f, 2.0f, box.Height - 20.0f);
+        }
+        AddHit(rc, true, nav, {}, false);
+        y += 48;
+        RECT clipped{};
+        return IntersectRect(&clipped, &rc, &v.main_) ? clipped : RECT{};
+    }
+
+    void ScrobbleSection(float panelW)
+    {
+        const ScrobbleState& s = v.scrobble;
+        SettingsSectionLabel(L"Scrobbling");
+        if (s.connected) {
+            std::wstring who = s.user.empty() ? L"Sending what you play to ListenBrainz" : L"Sending what you play to ListenBrainz as " + s.user;
+            v.scrobble_toggle_rect_ = SettingToggleRow(L"Scrobbling", who.c_str(), s.on, true, View::Nav::ScrobbleSetOn, {}, panelW);
+            if (!s.error.empty())
+                Text(s.error, 13.0f, false, t.accent, RectF((REAL)x0, (REAL)y - 4.0f, panelW, 20.0f), StringAlignmentNear,
+                     StringAlignmentCenter);
+            ActionPill(L"Disconnect", (float)x0, (float)y + (s.error.empty() ? 0.0f : 20.0f), 120.0f, 32.0f,
+                       View::Nav::ScrobbleDisconnect, {});
+            y += 50 + (s.error.empty() ? 0 : 20);
+            return;
+        }
+        const float cardH = 176.0f;
+        RectF card((REAL)x0, (REAL)y, panelW, cardH);
+        Fill(card, t.surface2, 8.0f);
+        Text(L"Connect ListenBrainz", 14.0f, true, t.text, RectF(card.X + 16.0f, card.Y + 10.0f, panelW - 190.0f, 20.0f),
+             StringAlignmentNear, StringAlignmentCenter);
+        ActionPill(L"Get my token", card.GetRight() - 16.0f - 130.0f, card.Y + 8.0f, 130.0f, 28.0f,
+                   View::Nav::OpenScrobbleTokenPage, {});
+        Text(L"Log in to the free ListenBrainz site, copy your user token from its settings page and paste it here.", 13.0f, false,
+             t.subtext, RectF(card.X + 16.0f, card.Y + 38.0f, panelW - 32.0f, 20.0f), StringAlignmentNear, StringAlignmentCenter);
+        y += 68;
+        v.scrobble_token_rect_ = ScrobbleBox(L"User token", v.scrobble_token_, true, v.scrobble_focus_ == 1, panelW,
+                                             View::Nav::FocusScrobbleToken);
+        const bool busy = s.step == ScrobbleState::Working;
+        const float bx = card.X + 16.0f, by = (float)y + 4.0f;
+        RECT loginRc = Rc(bx, by, 150.0f, 32.0f);
+        if (busy || v.scrobble_token_.empty()) {
+            Fill(F(loginRc), Mix(t.surface2, t.text, 0.04), 16.0f);
+            Text(busy ? L"Checking\x2026" : L"Connect", 13.0f, true, Mix(t.surface2, t.subtext, 0.6), F(loginRc),
+                 StringAlignmentCenter, StringAlignmentCenter);
+            IntersectRect(&v.scrobble_login_rect_, &loginRc, &v.main_);
+        } else {
+            v.scrobble_login_rect_ = ActionPill(L"Connect", bx, by, 150.0f, 32.0f, View::Nav::ScrobbleConnect,
+                                                {Action::ScrobbleConnect, -1, -1, -1, v.scrobble_token_}, true);
+        }
+        if (!s.error.empty())
+            Text(s.error, 13.0f, false, t.accent, RectF(bx + 162.0f, by, panelW - 32.0f - 162.0f, 32.0f), StringAlignmentNear,
+                 StringAlignmentCenter);
+        y = (int)(card.Y + cardH) + 10;
+    }
+
     void SettingsPage()
     {
         Heading(L"Settings", 28);
@@ -7915,8 +8097,9 @@ struct Painter {
             SettingsSectionLabel(L"System");
             SettingToggleRow(L"Start with Windows", L"Open Midnight when you sign in", v.settings_.startWithWindows, true,
                              View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
-            return;
         }
+        y += 10;
+        ScrobbleSection(panelW);
     }
 
     void VisualizerPage()
@@ -8573,6 +8756,14 @@ struct Painter {
             DrawSlider((float)seekLeft, (float)(seekRight - seekLeft), (float)seekCy, frac, t.accent, seekActive, canSeek);
             if (canSeek)
                 AddHit(seekRc, true, View::Nav::Seek, {Action::Seek}, false);
+            // Plain "Scrobbling" under the seek bar while plays are going to ListenBrainz; clicking it turns that off
+            if (hasTrack && v.scrobble.connected && v.scrobble.on) {
+                RECT note = Rc((float)seekLeft, (float)seekCy + 9.0f, (float)(seekRight - seekLeft), 10.0f);
+                const bool hover = Hover(note);
+                Text(L"Scrobbling", 10.0f, false, hover ? t.text : t.subtext, F(note), StringAlignmentCenter, StringAlignmentCenter);
+                v.scrobble_note_rect_ = note;
+                AddHit(note, true, View::Nav::ScrobbleSetOn, {}, false);
+            }
             // Bars of the sound stand on both ends of the seek bar only with the built-in player
             if (v.settings_.ownPlayer && v.settings_.visualizer) {
                 const int w = 52, tall = seekLeft + w < shuffleRc.left ? 40 : 14;  // low where the buttons are above them
@@ -9781,8 +9972,11 @@ void View::Paint(HDC dc, int width, int height)
                                                                         remove_cover_rect_ = RECT{};
     spectrum_rects_[0] = spectrum_rects_[1] = spectrum_rects_[2] = seek_thumb_rect_ = phone_sync_btn_rect_ = phone_sync_action_rect_ = RECT{};
     stats_btn_rect_ = stats_empty_rect_ = RECT{};
+    scrobble_token_rect_ = scrobble_login_rect_ = scrobble_toggle_rect_ = scrobble_note_rect_ = RECT{};
     stats_tab_rects_ = {};
     lyrics_line_rects_.clear();
+    scrollbars_.clear();
+    scrollbar_main_rect_ = {};
     setting_remove_folder_rects_.clear();
     last_width_ = width;
     last_height_ = height;
@@ -9938,7 +10132,7 @@ void View::Paint(HDC dc, int width, int height)
             SolidBrush veil(Col(theme.surface, (int)((1.0f - pageEase) * 235.0f)));
             g.FillRectangle(&veil, mainRect);
         }
-        p.ScrollThumb(main_, scroll_, content_height_, view_height_);
+        p.ScrollThumb(main_, scroll_, content_height_, view_height_, &scroll_);
         g.ResetClip();
 
         if (rpOpen && !IsRectEmpty(&right_panel_rect_)) {

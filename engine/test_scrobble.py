@@ -145,6 +145,37 @@ class ScrobbleTest(unittest.TestCase):
     def _enable(self, token=FAKE_TOKEN, playing_now=True):
         scrobble.save_settings(self.dir, enabled=True, token=token, playing_now=playing_now)
 
+    def test_legacy_lastfm_settings_load_disconnected_and_drop_credentials_on_save(self):
+        path = os.path.join(self.dir, scrobble.SETTINGS_FILE)
+        legacy = {
+            'service': 'lastfm',
+            'enabled': True,
+            'lastfm_api_key': 'old-test-key',
+            'lastfm_secret': 'old-test-secret',
+            'lastfm_session': 'old-test-session',
+            'user': 'old-listener',
+            'auth_error': True,
+            'last_error': 'rejected old-test-session',
+        }
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(legacy, f)
+
+        loaded = scrobble.load_settings(self.dir)
+        self.assertEqual(loaded['service'], 'listenbrainz')
+        status = scrobble.get_status(self.dir)
+        self.assertFalse(status['connected'])
+        self.assertEqual(status['user'], '')
+        self.assertIsNone(status['last_error'])
+        self.assertFalse(any(key.startswith('lastfm_') for key in loaded))
+        for key in ('lastfm_api_key', 'lastfm_secret', 'lastfm_session'):
+            self.assertNotIn(legacy[key], json.dumps(loaded))
+        scrobble.save_settings(self.dir)
+        with open(path, encoding='utf-8') as f:
+            saved = json.load(f)
+        self.assertEqual(saved, loaded)
+        with self.assertRaises(ValueError):
+            scrobble.save_settings(self.dir, service='lastfm')
+
     def test_disabled_by_default_and_requires_both_toggle_and_token(self):
         self.assertFalse(scrobble.enabled(self.dir))
         res = scrobble.submit_listen(self.dir, self.sample_track, 1700000000, api_base=self.lb.base_url, gap=0)
@@ -588,6 +619,101 @@ class ScrobbleTest(unittest.TestCase):
             code = scrobble.main(['--data-dir', self.dir, '--check-token', '--stdin'], api_base=self.lb.base_url, gap=0)
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out.getvalue())['valid'])
+
+    def _cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scrobble.main(['--data-dir', self.dir, *argv])
+        return code, out.getvalue()
+
+    def test_flush_preserves_legacy_listenbrainz_queue(self):
+        # Legacy v1 queue entries (no 'service' field, 3-element recent list) belong to listenbrainz
+        with open(os.path.join(self.dir, scrobble.QUEUE_FILE), 'w', encoding='utf-8') as f:
+            json.dump({
+                'version': 1,
+                'items': [{
+                    'listened_at': 1700070000,
+                    'track_metadata': {'artist_name': 'LB Artist', 'track_name': 'Legacy Song'},
+                }, {
+                    'service': 'lastfm',
+                    'listened_at': 1700070200,
+                    'track_metadata': {'artist_name': 'LFM Artist', 'track_name': 'Lastfm Only'},
+                }],
+                'recent': [[1700069000, 'lb artist', 'already sent']],
+            }, f)
+
+        # Queue one more ListenBrainz listen while ListenBrainz is down
+        scrobble.save_settings(self.dir, service='listenbrainz', enabled=True, token=FAKE_TOKEN)
+        self.lb.submit_handler = lambda r: (503, {'error': 'down'}, {})
+        scrobble.submit_listen(
+            self.dir, {'artist': 'LB Artist', 'title': 'Second LB'}, 1700070100,
+            api_base=self.lb.base_url, gap=0,
+        )
+        self.assertEqual(len(scrobble.load_queue(self.dir, service='listenbrainz')), 2)
+
+        self.assertEqual(scrobble.get_status(self.dir)['queued'], 2)
+        self.lb.submit_handler = None
+        self.lb.requests.clear()
+        lb_done = scrobble.flush_queue(self.dir, api_base=self.lb.base_url, gap=0)
+        self.assertEqual(lb_done['sent'], 2)
+        self.assertEqual(lb_done['queued'], 0)
+        sent_titles = [r['body']['payload'][0]['track_metadata']['track_name'] for r in self.lb.requests]
+        self.assertEqual(sent_titles, ['Legacy Song', 'Second LB'])
+
+    def test_cli_turns_scrobbling_on_and_off(self):
+        self._enable()
+        code, text = self._cli('--set-enabled', 'off')
+        self.assertEqual(code, 0)
+        self.assertFalse(json.loads(text)['enabled'])
+        self.assertFalse(scrobble.load_settings(self.dir)['enabled'])
+        code, text = self._cli('--set-enabled', 'on')
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(text)['enabled'])
+        self.assertEqual(self._cli('--set-enabled', 'maybe')[0], 2)  # only on or off
+        self._cli('--set-enabled', 'off')  # off means nothing is queued or sent
+        self.assertEqual(scrobble.submit_listen(self.dir, self.sample_track, 1700000000, played=250,
+                                                api_base=self.lb.base_url)['status'], 'disabled')
+        self.assertEqual(self.lb.requests, [])
+
+    def test_listenbrainz_login_checks_the_token_then_turns_scrobbling_on(self):
+        bad = scrobble.listenbrainz_login(self.dir, 'wrong-token', api_base=self.lb.base_url)
+        self.assertFalse(bad['ok'])
+        self.assertEqual(bad['error'], 'invalid token')
+        self.assertFalse(scrobble.get_status(self.dir)['connected'])  # a wrong token is not saved
+        self.assertFalse(scrobble.listenbrainz_login(self.dir, '  ', api_base=self.lb.base_url)['ok'])
+        good = scrobble.listenbrainz_login(self.dir, FAKE_TOKEN, api_base=self.lb.base_url)
+        self.assertEqual((good['ok'], good['user_name']), (True, 'test_listener'))
+        status = scrobble.get_status(self.dir)
+        self.assertEqual((status['service'], status['enabled'], status['connected'], status['user']),
+                         ('listenbrainz', True, True, 'test_listener'))
+        self.assertNotIn(FAKE_TOKEN, json.dumps(good))
+
+    def test_cli_login_reads_the_token_from_stdin_and_never_prints_it(self):
+        out = io.StringIO()
+        with mock.patch('sys.stdin', io.StringIO(FAKE_TOKEN + '\n')), contextlib.redirect_stdout(out):
+            code = scrobble.main(['--data-dir', self.dir, '--listenbrainz-login', '--stdin'], api_base=self.lb.base_url)
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out.getvalue())['ok'])
+        self.assertNotIn(FAKE_TOKEN, out.getvalue())
+        self.assertTrue(scrobble.get_status(self.dir)['connected'])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self._cli('--check-token', '--token', 'x')[0], 2)
+
+    def test_disconnect_forgets_the_listenbrainz_account_and_queue(self):
+        scrobble.save_settings(self.dir, service='listenbrainz', enabled=True, token=FAKE_TOKEN, user='test_listener')
+        meta = {'artist_name': 'Artist', 'track_name': 'Track'}
+        scrobble._enqueue_item(self.dir, {'service': 'listenbrainz', 'listened_at': 1700000100, 'track_metadata': meta})
+        code, text = self._cli('--disconnect')
+        self.assertEqual(code, 0)
+        status = json.loads(text)
+        self.assertEqual((status['enabled'], status['connected'], status['user']), (False, False, ''))
+        settings = scrobble.load_settings(self.dir)
+        self.assertEqual(settings['token'], '')
+        self.assertEqual(len(scrobble.load_queue(self.dir, service='listenbrainz')), 0)
+        with open(os.path.join(self.dir, 'scrobble.json'), encoding='utf-8') as f:
+            self.assertNotIn(FAKE_TOKEN, f.read())
+        self.assertNotIn(FAKE_TOKEN, text)
+        self.assertEqual(self._cli('--disconnect')[0], 0)  # twice is fine
 
 
 if __name__ == '__main__':

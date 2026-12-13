@@ -461,6 +461,145 @@ void HomeWindow::StopStats()
     statsText_.clear();
 }
 
+// Runs one scrobble.py call in the background; its one line of JSON is read when it ends (CheckScrobble). The token goes in through stdin.
+void HomeWindow::StartScrobble(const std::wstring& args, const std::string& input, ScrobbleJob job)
+{
+    StopScrobble();
+    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
+    std::wstring folder = dir_;
+    while (!folder.empty() && folder.back() == L'\\')
+        folder.pop_back();
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    HANDLE childInput = nullptr, parentInput = nullptr, parentOutput = nullptr, childOutput = nullptr;
+    HANDLE errors = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    bool started = false;
+    if (!engine.empty() && !folder.empty() && errors != INVALID_HANDLE_VALUE && CreatePipe(&childInput, &parentInput, &inherit, 0) &&
+        CreatePipe(&parentOutput, &childOutput, &inherit, 0)) {
+        SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0);
+        std::wstring command = L"python -B scrobble.py " + args + L" --data-dir \"" + folder + L"\"";
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = childInput;
+        startup.hStdOutput = childOutput;
+        startup.hStdError = errors;
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, engine.c_str(), &startup,
+                           &process)) {
+            CloseHandle(process.hThread);
+            scrobbleProcess_ = process.hProcess;
+            scrobbleOutput_ = parentOutput;
+            parentOutput = nullptr;
+            scrobbleJob_ = job;
+            started = true;
+            DWORD written = 0;
+            if (!input.empty())
+                WriteFile(parentInput, input.data(), (DWORD)input.size(), &written, nullptr);
+        } else {
+            Log("start scrobble", HRESULT_FROM_WIN32(GetLastError()));
+        }
+    }
+    for (HANDLE h : {childInput, parentInput, parentOutput, childOutput})
+        if (h)
+            CloseHandle(h);
+    if (errors != INVALID_HANDLE_VALUE)
+        CloseHandle(errors);
+    if (!started && job != ScrobbleJob::Status) {
+        view_.scrobble.step = ScrobbleState::Idle;
+        view_.scrobble.error = L"Couldn't start the scrobbling helper.";
+        Repaint();
+    }
+}
+
+void HomeWindow::StopScrobble()
+{
+    if (scrobbleProcess_) {
+        if (WaitForSingleObject(scrobbleProcess_, 0) == WAIT_TIMEOUT)
+            TerminateProcess(scrobbleProcess_, 1);
+        CloseHandle(scrobbleProcess_);
+        CloseHandle(scrobbleOutput_);
+    }
+    scrobbleProcess_ = scrobbleOutput_ = nullptr;
+    scrobbleJob_ = ScrobbleJob::None;
+    scrobbleText_.clear();
+}
+
+void HomeWindow::CheckScrobble()
+{
+    if (!scrobbleProcess_)
+        return;
+    const bool finished = WaitForSingleObject(scrobbleProcess_, 0) == WAIT_OBJECT_0;
+    DWORD waiting = 0;
+    while (scrobbleText_.size() < 65536 && PeekNamedPipe(scrobbleOutput_, nullptr, 0, nullptr, &waiting, nullptr) && waiting) {
+        char buffer[4096];
+        DWORD got = 0;
+        if (!ReadFile(scrobbleOutput_, buffer, std::min<DWORD>(waiting, sizeof buffer), &got, nullptr) || !got)
+            break;
+        scrobbleText_.append(buffer, got);
+    }
+    if (!finished && scrobbleText_.size() < 65536)
+        return;
+    const ScrobbleJob job = scrobbleJob_;
+    const std::string text = scrobbleText_;
+    StopScrobble();
+    ScrobbleState& state = view_.scrobble;
+    bool ok = false;
+    JsonBoolField(text, "ok", ok);
+    std::wstring error = JsonStringField(text, "error");
+    if (job == ScrobbleJob::Login) {
+        if (ok) {
+            view_.ScrobbleLoggedIn(JsonStringField(text, "user_name"));
+        } else {
+            state.step = ScrobbleState::Idle;
+            state.error = error.empty() ? L"Couldn't reach ListenBrainz." : error;
+        }
+    } else if (job == ScrobbleJob::Status) {
+        ParseScrobbleStatus(text, state);
+    }
+    Repaint();
+}
+
+// The Settings page's scrobbling buttons: each starts one scrobble.py call
+void HomeWindow::PerformScrobble(const Action& action)
+{
+    if (dir_.empty())
+        return;
+    if (action.type == Action::ScrobbleConnect) {
+        StartScrobble(L"--listenbrainz-login --stdin", Utf8(action.path) + "\n", ScrobbleJob::Login);  // the token goes in through stdin
+    } else if (action.type == Action::ScrobbleSetOn) {
+        StartScrobble(action.track ? L"--set-enabled on" : L"--set-enabled off", {}, ScrobbleJob::Status);
+    } else if (action.type == Action::ScrobbleDisconnect) {
+        StartScrobble(L"--disconnect", {}, ScrobbleJob::Status);
+    }
+    Repaint();
+}
+
+// A play that has ended goes to scrobble.py, which checks the scrobbling rules (long enough, not skipped) and sends or queues it.
+void HomeWindow::ScrobbleListen(const std::wstring& path, double playedSeconds, long long startedAt)
+{
+    if (dir_.empty() || !view_.scrobble.connected || !view_.scrobble.on || playedSeconds < 30.0 || path.empty() ||
+        path.find(L'"') != std::wstring::npos)
+        return;
+    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
+    std::wstring folder = dir_;
+    while (!folder.empty() && folder.back() == L'\\')
+        folder.pop_back();
+    if (engine.empty() || folder.empty())
+        return;
+    std::wstring command = L"python -B scrobble.py --listen \"" + path + L"\" --played " + std::to_wstring((long long)playedSeconds) +
+                           L" --at " + std::to_wstring(startedAt) + L" --data-dir \"" + folder + L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS,
+                       nullptr, engine.c_str(), &startup, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    } else {
+        Log("start scrobble listen", HRESULT_FROM_WIN32(GetLastError()));
+    }
+}
+
 void HomeWindow::CheckStats()
 {
     if (!statsProcess_)
@@ -653,6 +792,7 @@ void HomeWindow::Reload()
         library.lists.erase(std::remove_if(library.lists.begin(), library.lists.end(),
                                            [](const PlaylistItem& p) { return p.kind == L"dj"; }),
                             library.lists.end());
+    view_.SetArtistMerges(LoadArtistMerges(dir_ + L"\\artist_merge.tsv"));
     view_.SetLibrary(std::move(library));
     RefreshImportedTags();
     std::vector<std::wstring> likes;
@@ -684,6 +824,8 @@ void HomeWindow::Reload()
         st.visualizer = GetFileAttributesW((dir_ + L"\\no_visualizer").c_str()) == INVALID_FILE_ATTRIBUTES;
         LoadMusicDirsFile(dir_ + L"\\music_dirs.txt", st.musicDirs);
         view_.SetSettings(st);
+        if (!scrobbleProcess_)
+            StartScrobble(L"--status", {}, ScrobbleJob::Status);  // is scrobbling set up? (no network)
     }
 }
 
@@ -932,6 +1074,7 @@ void HomeWindow::Teardown()
     UninstallFormDropTarget();
     StopPhoneSync();
     StopStats();
+    StopScrobble();
     StopDjTimer();
     CloseVisuals();
     CancelIntro(true);
@@ -1499,6 +1642,15 @@ void HomeWindow::Perform(const Action& action)
     if (action.type == Action::StartPhoneSync) {
         StartPhoneSync();
         Repaint();
+        return;
+    }
+    if (action.type == Action::ScrobbleConnect || action.type == Action::ScrobbleSetOn || action.type == Action::ScrobbleDisconnect) {
+        PerformScrobble(action);
+        return;
+    }
+    if (action.type == Action::OpenLink) {
+        if (action.path.rfind(L"https://listenbrainz.org/", 0) == 0)
+            ShellExecuteW(window_ ? window_->Handle() : nullptr, L"open", action.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
     if (action.type == Action::LoadStats) {
@@ -2458,6 +2610,11 @@ void HomeWindow::OnKeyPress(wchar_t ch)
             Repaint();
         return;
     }
+    if (view_.scrobble_field_focused()) {
+        if (view_.TypeScrobbleChar(ch))
+            Repaint();
+        return;
+    }
     if (view_.library_search_open()) {
         if (view_.TypeLibraryChar(ch))
             Repaint();
@@ -2500,6 +2657,9 @@ void HomeWindow::OnKeyDown(uint16_t key, unsigned modifiers)
             Action action;
             if (view_.RenameClear(&action))
                 Repaint();
+        } else if (view_.scrobble_field_focused()) {
+            if (view_.ClearScrobbleField())
+                Repaint();
         } else if (view_.library_search_open()) {
             if (view_.ClearLibrarySearch())
                 Repaint();
@@ -2515,6 +2675,9 @@ void HomeWindow::OnKeyDown(uint16_t key, unsigned modifiers)
                 pasted.erase(std::remove_if(pasted.begin(), pasted.end(), [](wchar_t c) { return c < 32; }), pasted.end());
                 if (view_.renaming()) {
                     if (view_.RenamePaste(pasted))
+                        Repaint();
+                } else if (view_.scrobble_field_focused()) {
+                    if (view_.ScrobblePaste(pasted))
                         Repaint();
                 } else if (view_.library_search_open()) {
                     bool changed = false;
@@ -3316,6 +3479,7 @@ void HomeWindow::OnDjTimer()
     ULONGLONG now = GetTickCount64();
     CheckEngineSync();
     CheckStats();
+    CheckScrobble();
     if (now - phoneTick_ >= 500) {
         phoneTick_ = now;
         CheckPhoneSync();

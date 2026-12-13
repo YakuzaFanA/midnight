@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +44,7 @@ struct Library {
 // The subtitle (plain mood) and cover (a cached thumbnail path) may be missing.
 bool ParseHome(const std::string& utf8, Library& out);
 bool LoadHomeFile(const std::wstring& path, Library& out);
+std::map<std::wstring, std::wstring> LoadArtistMerges(const std::wstring& path);
 std::string SerializeUserPlaylists(const Library& library);
 bool SaveUserPlaylistsFile(const std::wstring& path, const Library& library);
 bool SaveAddedSongsFile(const std::wstring& path, const std::vector<TrackItem>& tracks);
@@ -178,6 +180,10 @@ struct Action {
         RescanMusic,
         OpenMiniPlayer,
         RestoreMainWindow,
+        ScrobbleConnect,     // path: the ListenBrainz user token
+        ScrobbleSetOn,       // track: 1 on, 0 off
+        ScrobbleDisconnect,
+        OpenLink,            // path: an https page to open in the browser
     } type = None;
     int list = -1;
     int track = -1;
@@ -237,6 +243,14 @@ struct PhoneSyncState {
     std::wstring code;  // typed on the phone the first time
 };
 
+// ListenBrainz scrobbling, set up in Settings. The engine (scrobble.py) keeps the real settings; this is what the page shows.
+struct ScrobbleState {
+    enum Step { Idle, Working } step = Idle;  // Working: the token is being checked
+    bool connected = false, on = false;
+    std::wstring user;
+    std::wstring error;
+};
+
 struct ListeningStats {
     enum Step { Loading, Ready, Failed } step = Loading;
     long long allPlays = 0, plays = 0, skips = 0, songs = 0;
@@ -249,6 +263,10 @@ struct ListeningStats {
 };
 
 bool ParseListeningStats(const std::string& tsv, ListeningStats& out);
+// scrobble.py prints one line of JSON per call: these read its strings and booleans (a missing or other kind of value is empty/false)
+std::wstring JsonStringField(const std::string& json, const char* key);
+bool JsonBoolField(const std::string& json, const char* key, bool& out);
+bool ParseScrobbleStatus(const std::string& json, ScrobbleState& out);  // sets connected, on, user and error; leaves step
 
 struct DjLine {
     long long id = 0;
@@ -400,6 +418,8 @@ struct LayoutRects {
 // The Home greeting: fits the hour and the day of the week, changes from day to day, and stays the same within a day
 // (weekday 0 = Sunday, yearDay 0..365, as in struct tm).
 std::wstring HomeGreeting(int hour, int weekday, int yearDay);
+// Heading for Home's top row of most-played songs: changes once a day, stays the same all day.
+std::wstring HomeRowTitle(int day);
 LayoutRects ComputeLayout(int width, int height, bool rightPanelOpen = false, bool outputStrip = false,
                           bool sidebarCollapsed = false);
 std::wstring FriendlyOutputName(const std::wstring& fullName);
@@ -455,6 +475,7 @@ public:
 
     void SetQuery(const std::wstring& query);
     void SetLibrary(Library next);
+    void SetArtistMerges(std::map<std::wstring, std::wstring> merges);
     void ClearBrowseTileCache();
     unsigned browse_tile_builds() const { return browse_tile_builds_; }
     void SetLikes(std::vector<std::wstring> likes);
@@ -563,6 +584,17 @@ public:
     bool can_go_back() const { return !back_.empty(); }
     bool can_go_forward() const { return !forward_.empty(); }
     const std::wstring& query() const { return query_; }
+    // The token box in Settings has the typing after a click on it; the token is drawn as dots
+    bool scrobble_field_focused() const { return scrobble_focus_ != 0; }
+    bool TypeScrobbleChar(wchar_t ch);
+    bool ScrobblePaste(const std::wstring& text);
+    bool ClearScrobbleField();
+    void ScrobbleLoggedIn(const std::wstring& user);  // clears the typed token
+    const std::wstring& scrobble_token() const { return scrobble_token_; }
+    const RECT& scrobble_token_rect() const { return scrobble_token_rect_; }
+    const RECT& scrobble_login_rect() const { return scrobble_login_rect_; }
+    const RECT& scrobble_toggle_rect() const { return scrobble_toggle_rect_; }
+    const RECT& scrobble_note_rect() const { return scrobble_note_rect_; }
     bool search_focused() const { return search_focused_; }  // typing goes to the search box only after a click on it
     // Adds the song under the mouse to the queue, or else the selected one
     bool QueueSong(Action* action);
@@ -574,6 +606,8 @@ public:
     const std::wstring& current_album() const { return current_album_; }
     int content_height() const { return content_height_; }
     int scroll() const { return scroll_; }
+    int view_height() const { return view_height_; }
+    const RECT& scrollbar_rect() const { return scrollbar_main_rect_; }  // the strip along the page's right edge, empty when it fits
     int selected_list() const { return selected_list_; }
     int selected_track() const { return selected_track_; }
     bool menu_open() const { return menu_.open; }
@@ -720,6 +754,7 @@ public:
     const RECT& spectrum_right_rect() const { return spectrum_rects_[1]; }
     const RECT& spectrum_page_rect() const { return spectrum_rects_[2]; }
     PhoneSyncState phone_sync;
+    ScrobbleState scrobble;
     const RECT& phone_sync_btn_rect() const { return phone_sync_btn_rect_; }
     const RECT& phone_sync_action_rect() const { return phone_sync_action_rect_; }
     const RECT& add_songs_rect() const { return add_songs_rect_; }
@@ -774,6 +809,11 @@ private:
         OpenPhoneSync,
         OpenStats,
         SelectStatsPeriod,
+        FocusScrobbleToken,
+        ScrobbleConnect,
+        ScrobbleSetOn,
+        ScrobbleDisconnect,
+        OpenScrobbleTokenPage,
         ToggleCrossfade,
         ToggleEqualizer,
         ToggleExclusive,
@@ -811,7 +851,14 @@ private:
         AddSuggestion,
         RefreshSuggestions,
     };
-    enum class Drag { None, Seek, Volume, PlaylistRow, QueueRow, Setting };
+    enum class Drag { None, Seek, Volume, PlaylistRow, QueueRow, Setting, Scrollbar };
+    // A scroll bar drawn this frame: its clickable strip, the area it scrolls, and the scroll position it moves
+    struct ScrollBar {
+        RECT strip, area;
+        int* scroll;
+        int content, view;
+    };
+    bool DragScrollbar(int y);
     enum class MenuKind { Track, Profile, App, QueueRow, UserPlaylist, ListOptions, HomeAdd };
     enum class MenuCmd {
         None,
@@ -882,8 +929,19 @@ private:
     mutable std::vector<LibraryEntry> library_entries_cache_;
     mutable size_t library_entries_sig_ = 0;
     mutable bool library_entries_valid_ = false;
-    std::vector<std::pair<std::wstring, std::wstring>> CollectAlbums() const;
-    std::vector<std::wstring> CollectArtists() const;
+    struct AlbumEntry {
+        std::wstring name, artist, cover;
+        bool matches = false;
+    };
+    std::vector<AlbumEntry> CollectAlbums(
+        const std::function<bool(const std::wstring&, const std::wstring&)>& matches) const;
+    struct ArtistEntry {
+        std::wstring name, cover;
+        bool matches = false;
+    };
+    std::vector<ArtistEntry> CollectArtists(const std::function<bool(const std::wstring&)>& matches) const;
+    std::wstring ArtistKey(const std::wstring& artist) const;
+    std::map<std::wstring, std::wstring> artist_merges_;
     void ToggleSaveList(int listIndex);
     struct SleepOption {
         RECT rect{};
@@ -979,6 +1037,10 @@ private:
     std::vector<NavState> forward_;
     std::wstring query_;
     std::vector<std::wstring> likes_;
+    std::vector<ScrollBar> scrollbars_;
+    int* drag_scroll_ = nullptr;  // the position the held scroll bar moves
+    int drag_grab_ = 0;           // how far below the thumb's top the pointer took hold
+    RECT scrollbar_main_rect_{};
     int scroll_ = 0;
     int content_height_ = 0;
     int view_height_ = 0;
@@ -1013,6 +1075,9 @@ private:
     LibrarySort library_sort_ = LibrarySort::Recents;
     bool library_search_open_ = false;
     bool search_focused_ = false;
+    int scrobble_focus_ = 0;
+    std::wstring scrobble_token_;
+    RECT scrobble_token_rect_{}, scrobble_login_rect_{}, scrobble_toggle_rect_{}, scrobble_note_rect_{};
     std::wstring library_query_;
     int expanded_shelf_ = -1;  // -1 = none, 0..3 = shelf index expanded via Show all
     std::vector<std::wstring> unsaved_lists_;

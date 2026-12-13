@@ -14,6 +14,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 
+import names
 from datafile import data_dir
 from store import Store
 from taste import STREAM_SECONDS, artist_key, song_key, track_genres, track_preference
@@ -117,7 +118,7 @@ def _minutes(seconds):
     return round(seconds / 60.0, 1)
 
 
-def _analyze(tracks, plays):
+def _analyze(tracks, plays, folder=None):
     by_id = {t['id']: t for t in tracks}
     total_seconds = 0.0
     play_count = 0
@@ -147,6 +148,7 @@ def _analyze(tracks, plays):
     month_plays = Counter()
     days = set()
 
+    aliases = names.artist_aliases(tracks, folder)
     for p in plays:
         tid = p['track_id']
         track = by_id.get(tid) or {'id': tid}
@@ -167,6 +169,7 @@ def _analyze(tracks, plays):
         song_track_plays[tid] += 1
 
         akey = artist_key(track)
+        akey = aliases.get(akey, akey)
         if akey:
             artist_seconds[akey] += secs
             artist_plays[akey] += 1
@@ -193,7 +196,7 @@ def _analyze(tracks, plays):
             'minutes': _minutes(artist_seconds[k]),
             'plays': artist_plays[k],
         }
-        for k in sorted(artist_seconds, key=lambda k: (-artist_seconds[k], -artist_plays[k], k))[:TOP_ARTISTS]
+        for k in sorted(artist_seconds, key=lambda k: (-artist_plays[k], -artist_seconds[k], k))[:TOP_ARTISTS]
     ]
 
     song_entries = []
@@ -214,7 +217,7 @@ def _analyze(tracks, plays):
 
     top_genres = [
         {'genre': g, 'minutes': _minutes(genre_seconds[g]), 'plays': genre_plays[g]}
-        for g in sorted(genre_seconds, key=lambda g: (-genre_seconds[g], -genre_plays[g], g))[:TOP_GENRES]
+        for g in sorted(genre_seconds, key=lambda g: (-genre_plays[g], -genre_seconds[g], g))[:TOP_GENRES]
     ]
 
     skip_entries = []
@@ -262,10 +265,15 @@ def _analyze(tracks, plays):
     }
 
 
-def summarize(tracks, plays):
+def summarize(tracks, plays, folder=None):
     """Listening stats computed from tracks and an already-filtered list of plays."""
-    data = _analyze(tracks, plays)
+    data = _analyze(tracks, plays, folder)
     return {k: v for k, v in data.items() if not k.startswith('_')}
+
+
+def _folder(store):
+    """The data folder (where the owner's artist_aliases.tsv lives), or None for an in-memory store."""
+    return None if store.path == ':memory:' else os.path.dirname(os.path.abspath(store.path))
 
 
 def period_stats(store, period='week', now=None, *, include_all_plays=False):
@@ -274,7 +282,7 @@ def period_stats(store, period='week', now=None, *, include_all_plays=False):
     plays = store.plays()
     tracks = store.tracks()
     result = {'period': period}
-    result.update(summarize(tracks, _filter_plays(plays, start, end, inclusive_end=True)))
+    result.update(summarize(tracks, _filter_plays(plays, start, end, inclusive_end=True), _folder(store)))
     if include_all_plays:
         if start is None and end is None:
             result['all_plays'] = result['plays']
@@ -288,7 +296,7 @@ def wrapped(store, year):
     """Plain-number wrapped summary for one calendar year."""
     start, end = year_bounds(year)
     plays = _filter_plays(store.plays(), start, end, inclusive_end=False)
-    data = _analyze(store.tracks(), plays)
+    data = _analyze(store.tracks(), plays, _folder(store))
     return {
         'year': year,
         'total_minutes': data['total_minutes'],

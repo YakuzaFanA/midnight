@@ -23,6 +23,7 @@ public:
     void OnTrackStart(const std::wstring& path);
     void OnStreamEnd(int flags);
     void OnPlaybackStopped();
+    void ScrobbleListen(const std::wstring& path, double playedSeconds, long long startedAt);  // a finished play, for Last.fm
     std::wstring ResolveNextSongPath(const std::wstring& currentPath) const;
     void StartPrepDj(const std::wstring& songPath, const std::wstring& prevPath);
 
@@ -53,6 +54,11 @@ private:
     void StartStats();
     void CheckStats();
     void StopStats();
+    enum class ScrobbleJob { None, Status, Login };
+    void StartScrobble(const std::wstring& args, const std::string& input, ScrobbleJob job);
+    void CheckScrobble();
+    void StopScrobble();
+    void PerformScrobble(const Action& action);
     void CloseOpenMutex();
     void Perform(const Action& action);
     void QueueTrack(const std::wstring& path, bool playNext);
@@ -203,6 +209,9 @@ private:
     std::string phoneText_;      // what it has printed
     ULONGLONG phoneTick_ = 0;
     HANDLE statsProcess_ = nullptr, statsOutput_ = nullptr;
+    HANDLE scrobbleProcess_ = nullptr, scrobbleOutput_ = nullptr;  // the one scrobble.py call running for the Settings page
+    ScrobbleJob scrobbleJob_ = ScrobbleJob::None;
+    std::string scrobbleText_;  // its output
     std::string statsText_;
     int statsPeriod_ = 0;
     bool lyricsLive_ = false;  // synced lyrics are visible and playing, so position interpolates at 20 Hz

@@ -1,4 +1,5 @@
 ﻿// Renders the view to PNG files and checks navigation. Usage: test_ui <output folder>
+#include "album_names.h"
 #include "discord_presence.h"
 #include "ui_text.h"
 #include "ui_view.h"
@@ -145,6 +146,18 @@ int main(int argc, char** argv)
     GdiplusScope gdiplus;
     View::animations_enabled = false;  // the layout and click tests below expect screens to change at once; animations have their own tests at the end
 
+    CHECK(AlbumKey(L"Midnight Cruisin'") == L"midnight cruisin'");
+    CHECK(AlbumKey(L"midnight cruisin' (2020 Remastered)") == L"midnight cruisin'");
+    CHECK(AlbumKey(L"MIDNIGHT CRUISIN' [Deluxe Edition]") == L"midnight cruisin'");
+    CHECK(AlbumKey(L"First Light (+1) [2018 Remaster] (+1; 2018 Remaster)") == AlbumKey(L"First Light (+1)"));
+    CHECK(AlbumKey(L"Mugshot (Live)") != AlbumKey(L"Mugshot"));
+    CHECK(AlbumKey(L"1999") == L"1999");
+    CHECK(AlbumKey(L"").empty());
+    CHECK(AlbumKey(L"\u3000\uff26irst\u00a0\tLight\uff08MONO\uff09 [2019]") == L"first light");
+    CHECK(AlbumKey(L"Album (Expanded) [Anniversary] (Bonus) [Stereo]") == L"album");
+    CHECK(AlbumKey(L"Album (x2020) [2020x]") == L"album (x2020) [2020x]");
+    CHECK(AlbumKey(L"\u0130 (ED\u0130TION)") == L"i\u0307");
+
     {
         View view;
         std::vector<TrackItem> tracks;
@@ -201,6 +214,283 @@ int main(int argc, char** argv)
             CHECK(album.tracks[i].path == tracks[expected[i]].path);
             CHECK(playlist->tracks[i].path == tracks[i].path);
         }
+    }
+
+    {
+        View view;
+        auto song = [](const wchar_t* path, const wchar_t* title, const wchar_t* album,
+                       unsigned disc, unsigned number, const wchar_t* artist = L"Band") {
+            TrackItem track = TrackFromPath(path);
+            track.title = title;
+            track.album = album;
+            track.artist = artist;
+            track.discNumber = disc;
+            track.trackNumber = number;
+            return track;
+        };
+        const std::vector<TrackItem> tracks{
+            song(L"C:\\Remaster\\two.mp3", L"Two", L"Album (2020 Remaster)", 1, 2),
+            song(L"C:\\Original\\one.mp3", L"One", L"Album", 1, 1),
+            song(L"C:\\Original\\two.mp3", L"  TWO  ", L"Album", 1, 2),
+            song(L"C:\\Deluxe\\one.mp3", L"One", L"Album (Deluxe Edition)", 0, 1),
+            song(L"C:\\Deluxe\\bonus.mp3", L"Two (Bonus)", L"Album (Deluxe Edition)", 1, 2),
+            song(L"C:\\Deluxe\\disc2.mp3", L"One", L"Album (Deluxe Edition)", 2, 1),
+            song(L"C:\\Original\\untagged.mp3", L"Two", L"Album", 1, 0),
+            song(L"C:\\Remaster\\untagged.mp3", L"Two", L"Album (2020 Remaster)", 1, 0),
+            song(L"C:\\Live\\one.mp3", L"One", L"Album (Live)", 1, 1),
+            song(L"C:\\Other\\one.mp3", L"One", L"Album (Deluxe Edition)", 1, 1, L"Other Band"),
+        };
+        view.SetLibrary({{{L"Your songs", L"library", tracks}}});
+        RenderPixels(view);
+        auto click = [&](RECT rect, Action& action) {
+            return view.Click((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2, &action);
+        };
+        Action action;
+        CHECK(click(view.library_chip_rects()[1], action));
+        RenderPixels(view);
+        const auto rows = view.library_row_rects();
+        CHECK(rows.size() == 2);
+        if (!rows.empty()) {
+            CHECK(click(rows.front(), action));
+            CHECK(view.page() == View::Page::Album && view.current_album() == L"Album");
+        }
+
+        RenderPixels(view);
+        CHECK(click(view.library_search_btn_rect(), action));
+        for (wchar_t ch : std::wstring(L"2020 Remaster"))
+            CHECK(view.TypeLibraryChar(ch));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 1);
+        if (!view.library_row_rects().empty()) {
+            CHECK(click(view.library_row_rects().front(), action));
+            CHECK(view.current_album() == L"Album");
+        }
+
+        view.OpenAlbumPage(L"Album (2020 Remaster)");
+        RenderPixels(view);
+        click(view.playlist_play_rect(), action);
+        CHECK(action.type == Action::PlayList && action.list == View::kAlbumList && action.track == 0);
+        PlaylistItem album;
+        CHECK(view.ResolvePlaylist(action.list, &album) == &album);
+        CHECK(album.name == L"Album");
+        std::vector<std::wstring> paths;
+        for (const auto& track : album.tracks)
+            paths.push_back(track.path);
+        CHECK((paths == std::vector<std::wstring>{tracks[1].path, tracks[0].path, tracks[4].path,
+                                                 tracks[5].path, tracks[6].path, tracks[7].path}));
+
+        view.OpenAlbumPage(L"Album", L"Other Band");
+        CHECK(view.ResolvePlaylist(View::kAlbumList, &album) == &album);
+        CHECK(album.tracks.size() == 1 && album.tracks.front().path == tracks[9].path);
+    }
+
+    {
+        View view;
+        Library library;
+        CHECK(ParseHome("P\tYour songs\tlibrary\n"
+                        "T\tone.mp3\tOne\tSome Artist [Note]\t\t0\t0\t\tSame Album\n"
+                        "T\ttwo.mp3\tTwo\tSome Artist\t\t0\t0\t\tSame Album\n"
+                        "T\tthree.mp3\tThree\t\xe3\x83\x9f\xe3\x83\xa9\t\t0\t0\tcover.jpg\tSame Album\n"
+                        "T\tfour.mp3\tFour\tOther Band\t\t0\t0\t\tSame Album\n", library));
+        view.SetLibrary(std::move(library));
+        auto click = [&](RECT rect) {
+            Action action;
+            return view.Click((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2, &action);
+        };
+        RenderPixels(view);
+        CHECK(click(view.library_chip_rects()[2]));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 3);
+        view.OpenArtistPage(L"Some Artist [Note]");
+        PlaylistItem artist;
+        CHECK(view.ResolvePlaylist(View::kArtistList, &artist) == &artist);
+        CHECK(artist.name == L"Some Artist");
+        CHECK(artist.tracks.size() == 2);
+
+        const std::wstring mergePath = folder + L"\\artist_merge.tsv";
+        view.SetArtistMerges(LoadArtistMerges(mergePath));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 3);
+        CHECK(AtomicWriteBytes(mergePath, "\xef\xbb\xbf\xe3\x83\x9f\xe3\x83\xa9\tsome artist\r\n"
+                                          "other band\tsome artist\textra\nother band\t\nmissing tab\n"));
+        view.SetArtistMerges(LoadArtistMerges(mergePath));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 2);
+        view.OpenArtistPage(L"\u30df\u30e9");
+        CHECK(view.ResolvePlaylist(View::kArtistList, &artist) == &artist);
+        CHECK(artist.name == L"\u30df\u30e9" && artist.cover == L"cover.jpg");
+        std::vector<std::wstring> paths;
+        for (const auto& track : artist.tracks)
+            paths.push_back(track.path);
+        CHECK((paths == std::vector<std::wstring>{L"one.mp3", L"two.mp3", L"three.mp3"}));
+
+        view.OpenArtistPage(L"Other Band");
+        CHECK(view.ResolvePlaylist(View::kArtistList, &artist) == &artist);
+        CHECK(artist.tracks.size() == 1 && artist.tracks.front().path == L"four.mp3");
+        view.OpenAlbumPage(L"Same Album", L"Some Artist [Note]");
+        PlaylistItem album;
+        CHECK(view.ResolvePlaylist(View::kAlbumList, &album) == &album);
+        CHECK(album.tracks.size() == 3 && album.tracks.back().path == L"three.mp3");
+
+        RenderPixels(view);
+        CHECK(click(view.library_search_btn_rect()));
+        for (wchar_t ch : std::wstring(L"Some Artist [Note]"))
+            CHECK(view.TypeLibraryChar(ch));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 1);
+        if (!view.library_row_rects().empty()) {
+            CHECK(click(view.library_row_rects().front()));
+            CHECK(view.page() == View::Page::Artist && view.current_artist() == L"\u30df\u30e9");
+        }
+        CHECK(view.ClearLibrarySearch());
+        CHECK(AtomicWriteBytes(mergePath, ""));
+        view.SetArtistMerges(LoadArtistMerges(mergePath));
+        RenderPixels(view);
+        CHECK(view.library_row_rects().size() == 3);
+        CHECK(view.ResolvePlaylist(View::kArtistList, &artist) == &artist);
+        CHECK(artist.tracks.size() == 1 && artist.tracks.front().path == L"three.mp3");
+    }
+
+    // What scrobble.py prints: strings (with escapes), booleans, nulls, and the status the Last.fm section shows
+    {
+        const std::string reply = "{\"ok\": true, \"user_name\": \"lfm \\\"x\\\" \\u00e9 \xC3\xA9\", \"error\": null, \"n\": 3}";
+        CHECK(JsonStringField(reply, "user_name") == L"lfm \"x\" \u00e9 \u00e9");
+        CHECK(JsonStringField(reply, "error").empty() && JsonStringField(reply, "missing").empty() && JsonStringField(reply, "n").empty());
+        bool value = false;
+        CHECK(JsonBoolField(reply, "ok", value) && value);
+        CHECK(!JsonBoolField(reply, "user_name", value) && !JsonBoolField(reply, "missing", value));
+        CHECK(JsonStringField("{\"a\": \"unfinished", "a").empty() && JsonStringField("", "a").empty());
+        ScrobbleState state;
+        state.step = ScrobbleState::Working;
+        CHECK(ParseScrobbleStatus("{\"service\": \"listenbrainz\", \"enabled\": true, \"connected\": true, \"user\": \"someone\", \"queued\": 0, \"last_error\": null}", state));
+        CHECK(state.connected && state.on && state.user == L"someone" && state.error.empty() && state.step == ScrobbleState::Working);
+        CHECK(ParseScrobbleStatus("{\"enabled\": false, \"connected\": true, \"user\": \"\", \"last_error\": \"HTTP 401: invalid ListenBrainz token\"}", state));
+        CHECK(!state.on && state.connected && state.error == L"HTTP 401: invalid ListenBrainz token");
+        CHECK(!ParseScrobbleStatus("not json", state) && !ParseScrobbleStatus("{\"user\": \"x\"}", state));
+        CHECK(state.connected);  // a bad reply changes nothing
+    }
+
+    // Clicking the scroll bar moves the page there, and dragging it scrolls with the pointer
+    {
+        View sv;
+        CHECK(ParseHome(kHome, sv.library));
+        Action a;
+        RECT mbtn = sv.menu_btn_rect();
+        Render(sv, folder + L"\\scrollbar_home.png");
+        mbtn = sv.menu_btn_rect();
+        CHECK(sv.Click((mbtn.left + mbtn.right) / 2, (mbtn.top + mbtn.bottom) / 2, &a) && sv.menu_open());
+        RECT mmr = sv.menu_rect();
+        CHECK(sv.Click((mmr.left + mmr.right) / 2, mmr.bottom - 6 - 17 - 34, &a) && sv.page() == View::Page::Settings);
+        Render(sv, folder + L"\\scrollbar_top.png");
+        const int maxScroll = sv.content_height() - sv.view_height();
+        RECT strip = sv.scrollbar_rect();
+        CHECK(maxScroll > 100 && !IsRectEmpty(&strip) && sv.scroll() == 0);
+        const int x = strip.right - 6;
+        const int span = strip.bottom - strip.top;
+        // the thumb sits at the top and is long here, so a click on it only takes hold; a click on the empty track below jumps
+        CHECK(sv.Click(x, strip.top + span / 4, &a) && a.type == Action::None && sv.scroll() == 0);
+        sv.MouseUp(x, strip.top + span / 4, &a);
+        CHECK(sv.Click(x, strip.top + span * 9 / 10, &a) && a.type == Action::None);
+        CHECK(sv.scroll() > 0);  // a click lower down on the track moves the page that way
+        sv.MouseUp(x, strip.top + span * 9 / 10, &a);
+        Render(sv, folder + L"\\scrollbar_middle.png");
+        CHECK(sv.Click(x, strip.bottom - 1, &a) && sv.scroll() == maxScroll);
+        sv.MouseUp(x, strip.bottom - 1, &a);
+        Render(sv, folder + L"\\scrollbar_bottom.png");
+        CHECK(sv.Click(x, strip.top + 1, &a) && sv.scroll() == 0);
+        sv.MouseUp(x, strip.top + 1, &a);
+        Render(sv, folder + L"\\scrollbar_top.png");
+        // dragging: press on the thumb, move down, the page follows; after letting go it stays put
+        CHECK(sv.Click(x, strip.top + 20, &a));
+        const int grabbed = sv.scroll();
+        sv.MouseMove(x, strip.top + 120, &a);
+        CHECK(sv.scroll() > grabbed);
+        const int dragged = sv.scroll();
+        sv.MouseMove(x - 200, strip.top + 160, &a);  // sideways does not matter while held
+        CHECK(sv.scroll() > dragged);
+        sv.MouseUp(x, strip.top + 160, &a);
+        const int released = sv.scroll();
+        sv.MouseMove(x, strip.top + 300, &a);
+        CHECK(sv.scroll() == released);
+        // a click on the page itself, away from the bar, does not scroll it
+        CHECK(sv.scroll() == released);
+        Render(sv, folder + L"\\scrollbar_dragged.png");
+        sv.Click((sv.main_rect().left + sv.main_rect().right) / 2, sv.main_rect().top + 4, &a);
+        CHECK(sv.scroll() == released);
+        // a page that fits has no bar to click
+        RECT homeRc = sv.home_btn_rect();
+        CHECK(sv.Click((homeRc.left + homeRc.right) / 2, (homeRc.top + homeRc.bottom) / 2, &a));
+    }
+
+    // ListenBrainz scrobbling: a Settings section to paste a token, plain "Scrobbling" under the seek bar, a way to turn it off
+    {
+        View sv;
+        CHECK(ParseHome(kHome, sv.library));
+        NowPlaying np;
+        np.path = L"C:\\Music\\song.flac";
+        np.title = L"Midnight Cruisin'";
+        np.artist = L"Band";
+        np.state = 2;
+        sv.SetNowPlaying(np);
+        Render(sv, folder + L"\\scrobble_home.png");
+        Action a;
+        RECT mbtn = sv.menu_btn_rect();
+        CHECK(sv.Click((mbtn.left + mbtn.right) / 2, (mbtn.top + mbtn.bottom) / 2, &a) && sv.menu_open());
+        RECT mmr = sv.menu_rect();
+        CHECK(sv.Click((mmr.left + mmr.right) / 2, mmr.bottom - 6 - 17 - 34, &a) && sv.page() == View::Page::Settings);
+        sv.MouseMove(500, 400);
+        sv.Wheel(-2000);  // the scrobbling section is at the bottom of Settings
+        Render(sv, folder + L"\\scrobble_setup.png");
+        auto clickRc = [&](RECT rc) { return sv.Click((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, &a); };
+        RECT tokenRc = sv.scrobble_token_rect(), loginRc = sv.scrobble_login_rect();
+        CHECK(!IsRectEmpty(&tokenRc) && !IsRectEmpty(&loginRc));
+        CHECK(IsRectEmpty(&sv.scrobble_toggle_rect()) && IsRectEmpty(&sv.scrobble_note_rect()));  // nothing to turn off before connecting
+        CHECK(!sv.scrobble_field_focused() && !sv.TypeScrobbleChar(L'a'));
+        CHECK(!clickRc(loginRc) || a.type == Action::None);  // the button waits for a token
+        CHECK(clickRc(tokenRc) && sv.scrobble_field_focused() && a.type == Action::None);
+        CHECK(sv.TypeScrobbleChar(L'a') && sv.TypeScrobbleChar(L'b') && sv.scrobble_token() == L"ab");
+        CHECK(sv.TypeScrobbleChar(L'\b') && sv.scrobble_token() == L"a");
+        CHECK(!sv.TypeScrobbleChar(L'\r') && !sv.TypeScrobbleChar(L' ') && !sv.TypeScrobbleChar(1));
+        CHECK(sv.ScrobblePaste(L"TOKEN-123") && sv.scrobble_token() == L"aTOKEN-123");
+        CHECK(sv.ClearScrobbleField() && sv.scrobble_token().empty());
+        CHECK(sv.ScrobblePaste(L" tok1 ") && sv.scrobble_token() == L"tok1");  // pasted spaces are not part of a token
+        Render(sv, folder + L"\\scrobble_typing.png");
+        CHECK(clickRc(sv.scrobble_login_rect()));
+        CHECK(a.type == Action::ScrobbleConnect && a.path == L"tok1" && sv.scrobble.step == ScrobbleState::Working);
+        CHECK(!sv.scrobble_field_focused());
+        Render(sv, folder + L"\\scrobble_checking.png");
+        CHECK(!clickRc(sv.scrobble_login_rect()) || a.type == Action::None);  // no second press while it checks
+
+        sv.scrobble.step = ScrobbleState::Idle;
+        sv.scrobble.error = L"invalid token";
+        Render(sv, folder + L"\\scrobble_error.png");
+        sv.ScrobbleLoggedIn(L"someone");
+        CHECK(sv.scrobble_token().empty() && sv.scrobble.connected && sv.scrobble.on && sv.scrobble.error.empty());
+        Render(sv, folder + L"\\scrobble_connected.png");
+        CHECK(IsRectEmpty(&sv.scrobble_token_rect()) && !IsRectEmpty(&sv.scrobble_toggle_rect()));
+        CHECK(clickRc(sv.scrobble_toggle_rect()));
+        CHECK(a.type == Action::ScrobbleSetOn && a.track == 0 && !sv.scrobble.on);
+        Render(sv, folder + L"\\scrobble_off.png");
+        CHECK(IsRectEmpty(&sv.scrobble_note_rect()));  // no note under the seek bar while it is off
+        CHECK(clickRc(sv.scrobble_toggle_rect()));
+        CHECK(a.type == Action::ScrobbleSetOn && a.track == 1 && sv.scrobble.on);
+
+        RECT homeRc = sv.home_btn_rect();
+        CHECK(sv.Click((homeRc.left + homeRc.right) / 2, (homeRc.top + homeRc.bottom) / 2, &a) && sv.page() == View::Page::Home);
+        Render(sv, folder + L"\\scrobble_bar.png");
+        RECT note = sv.scrobble_note_rect();
+        CHECK(!IsRectEmpty(&note) && note.right <= sv.now_bar_rect().right && note.top >= sv.now_bar_rect().top &&
+              note.bottom <= sv.now_bar_rect().bottom);
+        CHECK(note.top >= sv.seek_rect().bottom && note.left >= sv.seek_rect().left && note.right <= sv.seek_rect().right);  // under the seek bar
+        CHECK(clickRc(note));
+        CHECK(a.type == Action::ScrobbleSetOn && a.track == 0 && !sv.scrobble.on);
+        Render(sv, folder + L"\\scrobble_bar_off.png");
+        CHECK(IsRectEmpty(&sv.scrobble_note_rect()));
+        NowPlaying idle;
+        sv.SetNowPlaying(idle);
+        sv.scrobble.on = true;
+        Render(sv, folder + L"\\scrobble_bar_idle.png");
+        CHECK(IsRectEmpty(&sv.scrobble_note_rect()));  // nothing playing, nothing to scrobble
     }
 
     {
@@ -393,11 +683,17 @@ int main(int argc, char** argv)
     }
     CHECK(view.query().empty());
     CHECK(view.page() == View::Page::Home);
-    CHECK(!view.shortcut_tile_rects().empty());
-    if (!view.shortcut_tile_rects().empty()) {
-        RECT t0 = view.shortcut_tile_rects()[0];
-        CHECK(view.Click((t0.left + t0.right) / 2, (t0.top + t0.bottom) / 2, &action));
-    }
+    CHECK(view.shortcut_tile_rects().empty());
+    int calmX = 0, calmY = 0;
+    CHECK(Find(view, &calmX, &calmY, [](View& v, int x, int y) {
+        if (x < v.main_rect().left || x >= v.main_rect().right || y < v.main_rect().top || y >= v.main_rect().bottom)
+            return false;
+        View probe = v;
+        Action a;
+        return probe.Click(x, y, &a) && a.type == Action::OpenList && probe.page() == View::Page::Playlist &&
+               probe.current_list() >= 0 && probe.library.lists[probe.current_list()].name == L"Calm Mix";
+    }));
+    CHECK(view.Click(calmX, calmY, &action));
     Render(view, folder + L"\\playlist.png");
     CHECK(view.page() == View::Page::Playlist);
     CHECK(view.library.lists[view.current_list()].name == L"Calm Mix");
@@ -907,6 +1203,174 @@ int main(int argc, char** argv)
             CHECK(HomeGreeting(9, 6, 10) == L"Saturday morning");
             CHECK(HomeGreeting(9, 0, 10) == L"Slow Sunday");
             CHECK(!HomeGreeting(-1, -1, -1).empty() && !HomeGreeting(48, 9, 400).empty());
+        }
+
+        // Home top row: daily title rotation, frequent song tiles, click -> PlayList(list, track), empty/missing collapse,
+        // and absence from sidebar and search
+        {
+            const std::vector<std::wstring> expected = {
+                L"Jump back in",
+                L"Get your groove back on",
+                L"Let's jump in",
+                L"Where were we?",
+                L"Run it back",
+                L"Pick up where you left off",
+                L"Back for more",
+                L"Your usual",
+                L"Press play on these",
+                L"Right where you left it",
+            };
+            std::set<std::wstring> seen;
+            for (int d = 0; d < 10; ++d) {
+                std::wstring title = HomeRowTitle(d);
+                CHECK(title == expected[(size_t)d]);
+                CHECK(HomeRowTitle(d) == title);
+                CHECK(HomeRowTitle(d + 10) == title);
+                seen.insert(title);
+            }
+            CHECK(seen.size() == 10);
+            for (int bad : {0, -1, -9, -10, -11, -1000, std::numeric_limits<int>::min()}) {
+                std::wstring title = HomeRowTitle(bad);
+                CHECK(std::find(expected.begin(), expected.end(), title) != expected.end());
+            }
+            CHECK(HomeRowTitle(-1) == expected[9]);
+            CHECK(HomeRowTitle(-10) == expected[0]);
+
+            auto makeLib = [](int freqCount, bool includeFreqList, bool includeLibraryList) {
+                Library lib;
+                TrackItem dailyTrack{L"C:\\Music\\daily.flac", L"Daily Track", L"Daily Artist", L"Pop", L"", 110, 200};
+                lib.lists.push_back({L"DJ", L"dj", {dailyTrack}});
+                if (includeFreqList) {
+                    PlaylistItem freq{L"Played lately", L"frequent", {}};
+                    for (int i = 0; i < freqCount; ++i) {
+                        std::wstring n = std::to_wstring(i + 1);
+                        freq.tracks.push_back({L"C:\\Music\\freq_" + n + L".flac", L"Freq Song " + n,
+                                               L"Freq Artist " + n, L"Jazz", L"", 100, 180, L"Freq Album " + n});
+                    }
+                    lib.lists.push_back(std::move(freq));
+                }
+                for (int i = 1; i <= 6; ++i)
+                    lib.lists.push_back({L"Daily Mix " + std::to_wstring(i), L"daily", {dailyTrack}});
+                if (includeLibraryList)
+                    lib.lists.push_back({L"Your songs", L"library", {dailyTrack}});
+                return lib;
+            };
+
+            View withFreq;
+            withFreq.SetLibrary(makeLib(6, true, true));
+            auto freqPx = RenderPixels(withFreq, 1280, 800);
+            const auto tiles = withFreq.shortcut_tile_rects();
+            CHECK(tiles.size() == 4);
+            if (tiles.size() == 4) {
+                for (int i = 0; i < 4; ++i) {
+                    CHECK(tiles[i].top == tiles[0].top && tiles[i].bottom == tiles[0].bottom);
+                    if (i > 0)
+                        CHECK(tiles[i].left > tiles[i - 1].right);
+                    Action play;
+                    withFreq.Click((tiles[i].left + tiles[i].right) / 2, (tiles[i].top + tiles[i].bottom) / 2, &play);
+                    CHECK(play.type == Action::PlayTrack && play.list == 1 && play.track == i);
+                    CHECK(withFreq.page() == View::Page::Home);
+                }
+                int headingInk = 0;
+                for (int y = tiles[0].top - 36; y < tiles[0].top - 4; ++y) {
+                    for (int x = tiles[0].left; x < tiles[0].left + 260; ++x) {
+                        uint32_t px = freqPx[(size_t)y * 1280 + (size_t)x];
+                        int r = (px >> 16) & 0xff, g = (px >> 8) & 0xff, b = px & 0xff;
+                        if (r > 180 && g > 175 && b > 165)
+                            ++headingInk;
+                    }
+                }
+                CHECK(headingInk > 20);
+                RECT t1 = tiles[1];
+                CHECK(withFreq.MouseMove((t1.left + t1.right) / 2, (t1.top + t1.bottom) / 2));
+                auto hoverPx = RenderPixels(withFreq, 1280, 800);
+                int emberPx = 0;
+                for (int y = t1.top; y < t1.bottom; ++y) {
+                    for (int x = t1.right - 42; x < t1.right - 6; ++x) {
+                        uint32_t px = hoverPx[(size_t)y * 1280 + (size_t)x];
+                        int r = (px >> 16) & 0xff, g = (px >> 8) & 0xff, b = px & 0xff;
+                        if (std::abs(r - 232) <= 4 && std::abs(g - 118) <= 4 && std::abs(b - 92) <= 4)
+                            ++emberPx;
+                    }
+                }
+                CHECK(emberPx > 20);
+                withFreq.MouseMove(-1, -1);
+                for (int y = tiles[0].bottom + 8; y < withFreq.main_rect().bottom - 4; y += 12) {
+                    for (int x = withFreq.main_rect().left + 12; x < withFreq.main_rect().right - 12; x += 24) {
+                        View probe = withFreq;
+                        Action a;
+                        probe.Click(x, y, &a);
+                        CHECK(a.list != 1);
+                    }
+                }
+            }
+            CHECK(!withFreq.home_show_all_rects().empty());
+            const int madeForYouWithFreq = withFreq.home_show_all_rects().empty() ? 0 : withFreq.home_show_all_rects()[0].top;
+            const int heightWithFreq = withFreq.content_height();
+
+            RenderPixels(withFreq, 1100, 720);
+            CHECK(withFreq.shortcut_tile_rects().size() == 3);
+
+            View twoFreq;
+            twoFreq.SetLibrary(makeLib(2, true, true));
+            RenderPixels(twoFreq, 1280, 800);
+            CHECK(twoFreq.shortcut_tile_rects().size() == 2);
+
+            View noFreq;
+            noFreq.SetLibrary(makeLib(0, false, true));
+            RenderPixels(noFreq, 1280, 800);
+            CHECK(noFreq.shortcut_tile_rects().empty());
+            CHECK(!noFreq.home_show_all_rects().empty());
+            if (!noFreq.home_show_all_rects().empty()) {
+                CHECK(noFreq.home_show_all_rects()[0].top < madeForYouWithFreq);
+                CHECK(noFreq.home_show_all_rects()[0].top - noFreq.home_add_rect().bottom < 30);
+            }
+            CHECK(noFreq.content_height() < heightWithFreq);
+
+            View emptyFreq;
+            emptyFreq.SetLibrary(makeLib(0, true, true));
+            RenderPixels(emptyFreq, 1280, 800);
+            CHECK(emptyFreq.shortcut_tile_rects().empty());
+            CHECK(!emptyFreq.home_show_all_rects().empty() && !noFreq.home_show_all_rects().empty());
+            if (!emptyFreq.home_show_all_rects().empty() && !noFreq.home_show_all_rects().empty())
+                CHECK(emptyFreq.home_show_all_rects()[0].top == noFreq.home_show_all_rects()[0].top);
+            CHECK(emptyFreq.content_height() == noFreq.content_height());
+
+            for (bool withLib : {true, false}) {
+                View lv;
+                lv.SetLibrary(makeLib(4, true, withLib));
+                RenderPixels(lv, 1280, 800);
+                for (const RECT& rr : lv.library_row_rects()) {
+                    View probe = lv;
+                    Action a;
+                    probe.Click((rr.left + rr.right) / 2, (rr.top + rr.bottom) / 2, &a);
+                    CHECK(!(probe.page() == View::Page::Playlist && probe.current_list() == 1));
+                    CHECK(probe.current_artist().find(L"Freq Artist") == std::wstring::npos);
+                    CHECK(probe.current_album().find(L"Freq Album") == std::wstring::npos);
+                }
+                Action sa;
+                RECT lsb = lv.library_search_btn_rect();
+                CHECK(lv.Click((lsb.left + lsb.right) / 2, (lsb.top + lsb.bottom) / 2, &sa));
+                for (wchar_t ch : std::wstring(L"Played lately"))
+                    CHECK(lv.TypeLibraryChar(ch));
+                RenderPixels(lv, 1280, 800);
+                CHECK(lv.library_row_rects().empty());
+                CHECK(lv.ClearLibrarySearch());
+                for (const wchar_t* q : {L"Played lately", L"Freq Song", L"Freq Artist", L"Freq Album"}) {
+                    lv.SetQuery(q);
+                    RenderPixels(lv, 1280, 800);
+                    RECT mr = lv.main_rect();
+                    for (int y = mr.top + 10; y < mr.bottom - 10; y += 12) {
+                        for (int x = mr.left + 12; x < mr.right - 12; x += 24) {
+                            View probe = lv;
+                            Action a;
+                            probe.Click(x, y, &a);
+                            CHECK(probe.selected_track() == -1 && a.type == Action::None &&
+                                  probe.page() == View::Page::Search);
+                        }
+                    }
+                }
+            }
         }
 
         // Now Playing view: opens in collapsible Right Panel beside main when window is wide enough
@@ -2294,10 +2758,10 @@ int main(int argc, char** argv)
         CHECK(IsRectEmpty(&djSetView.dj_next_rect()));
         CHECK(IsRectEmpty(&djSetView.dj_off_rect()));
 
-        // Clicking DJ tile on Home opens DJ screen and activates DJ
-        CHECK(!djSetView.shortcut_tile_rects().empty());
-        if (!djSetView.shortcut_tile_rects().empty()) {
-            RECT dt = djSetView.shortcut_tile_rects()[0];
+        // Clicking sidebar DJ entry opens DJ screen and activates DJ (no top tiles without a frequent list)
+        CHECK(djSetView.shortcut_tile_rects().empty());
+        {
+            RECT dt = djSetView.dj_btn_rect();
             Action tileAct;
             CHECK(djSetView.Click((dt.left + dt.right) / 2, (dt.top + dt.bottom) / 2, &tileAct));
             CHECK(tileAct.type == Action::ActivateDj && tileAct.list == 0);
@@ -2320,7 +2784,7 @@ int main(int argc, char** argv)
 
         // Find and click the play button on the first card ("DJ") in Made for you -> opens DJ screen & activates DJ
         int djPlayX = -1, djPlayY = -1;
-        for (int y = 320; y < H - 90 && djPlayX < 0; y += 6) {
+        for (int y = djSetView.main_rect().top + 100; y < H - 90 && djPlayX < 0; y += 6) {
             for (int x = djSetView.main_rect().left + 120; x < djSetView.main_rect().left + 260 && djPlayX < 0; x += 6) {
                 View probe = djSetView;
                 Action pa;
@@ -2691,7 +3155,7 @@ int main(int argc, char** argv)
                 }
             }
 
-            // The DJ tile shows the covers of its set behind the headphones
+            // The DJ cover shows the covers of its set behind the headphones
             {
                 auto djPixel = [&](const std::wstring& art) {
                     View dj;
@@ -2699,11 +3163,11 @@ int main(int argc, char** argv)
                     one.lists.push_back({L"DJ", L"dj", {{L"C:\\Music\\d.flac", L"D", L"A", L"pop", art, 90, 180}}});
                     dj.SetLibrary(one);
                     std::vector<uint32_t> buf = RenderPixels(dj);
-                    CHECK(!dj.shortcut_tile_rects().empty());
-                    if (dj.shortcut_tile_rects().empty())
+                    RECT r = dj.dj_btn_rect();
+                    CHECK(!IsRectEmpty(&r));
+                    if (IsRectEmpty(&r))
                         return 0u;
-                    RECT r = dj.shortcut_tile_rects()[0];
-                    return (unsigned)at(buf, r.left + 10, r.top + 10);
+                    return (unsigned)at(buf, r.left + 14, r.top + 14);
                 };
                 unsigned with = djPixel(artBlue), without = djPixel(L"");
                 CHECK(chan(with, 0) - chan(with, 16) > chan(without, 0) - chan(without, 16) + 40);  // bluer
@@ -2743,11 +3207,14 @@ int main(int argc, char** argv)
             printf("home_tiles_paint_ms=%.2f\n", msPerFrame);
         }
 
-        // Click "Slow Dance Hours" tile -> OpenList action carries list index and navigates to playlist page
+        // Click "Slow Dance Hours" card on Home -> OpenList action carries list index and navigates to playlist page
+        mv2.MouseMove(500, 400);
+        mv2.Wheel(-600);
+        RenderPixels(mv2);
         Action openAct;
         int tileX = -1, tileY = -1;
-        for (int y = 180; y < 380 && tileX < 0; y += 8) {
-            for (int x = 250; x < 750 && tileX < 0; x += 12) {
+        for (int y = mv2.main_rect().top + 10; y < mv2.main_rect().bottom - 10 && tileX < 0; y += 8) {
+            for (int x = mv2.main_rect().left + 10; x < mv2.main_rect().right - 10 && tileX < 0; x += 12) {
                 View probe = mv2;
                 Action a;
                 probe.Click(x, y, &a);
@@ -3143,9 +3610,18 @@ int main(int argc, char** argv)
             vr = sv.setting_visualizer_rect();
             CHECK(sv.Click((vr.left + vr.right) / 2, (vr.top + vr.bottom) / 2, &a) && sv.settings().visualizer);
             // The sync slider moves the bars earlier or later in 10 ms steps, from -60 to +120
-            sv.Wheel(-4000);
+            // The Last.fm section made the page longer, so the slider is above the bottom now: scroll up to it
             Render(sv, folder + L"\\settings_own_sync.png");
+            for (int i = 0; i < 20 && sv.setting_sync_rect().bottom > sv.main_rect().bottom; ++i) {
+                sv.Wheel(120);
+                Render(sv, folder + L"\\settings_own_sync.png");
+            }
+            for (int i = 0; i < 20 && sv.setting_sync_rect().top < sv.main_rect().top; ++i) {
+                sv.Wheel(-60);
+                Render(sv, folder + L"\\settings_own_sync.png");
+            }
             RECT sync = sv.setting_sync_rect();
+            CHECK(sync.top >= sv.main_rect().top && sync.bottom <= sv.main_rect().bottom);
             CHECK(!IsRectEmpty(&sync) && sv.settings().visualizerSync == 0);
             CHECK(sv.Click(sync.right - 1, (sync.top + sync.bottom) / 2, &a) && a.type == Action::ChangeSound);
             CHECK(sv.settings().visualizerSync == 120);
@@ -3635,17 +4111,15 @@ int main(int argc, char** argv)
     {
         View sv;
         RenderPixels(sv);
-        const RECT stats = sv.stats_btn_rect();
-        CHECK(stats.left > sv.search_rect().right && stats.right < sv.avatar_rect().left);
-        CHECK(stats.top == sv.search_rect().top && stats.bottom - stats.top == 40 && stats.right - stats.left > 40);
-        RenderPixels(sv, 510, H);
-        const RECT compact = sv.stats_btn_rect();
-        CHECK(compact.left > sv.search_rect().right && compact.right < sv.avatar_rect().left);
-        CHECK(compact.bottom - compact.top == 40 && compact.right - compact.left == 40);
+        // there is no stats button in the top bar; the "..." menu opens it
+        CHECK(IsRectEmpty(&sv.stats_btn_rect()));
         const auto center = [](RECT r) { return POINT{(r.left + r.right) / 2, (r.top + r.bottom) / 2}; };
         Action action;
-        POINT p = center(compact);
-        CHECK(sv.Click(p.x, p.y, &action) && sv.page() == View::Page::Stats && action.type == Action::LoadStats);
+        POINT p = center(sv.menu_btn_rect());
+        CHECK(sv.Click(p.x, p.y, &action) && sv.menu_open());
+        const RECT statsMenu = sv.menu_rect();
+        CHECK(sv.Click((statsMenu.left + statsMenu.right) / 2, statsMenu.bottom - 6 - 17, &action) &&
+              sv.page() == View::Page::Stats && action.type == Action::LoadStats);
         CHECK(sv.stats_period() == 0);
 
         const std::string rows = "artist\t2\tM\xc3\xad" "ra Vale\r\nsong\t2\tSlow Rain\r\ngenre\t2\tambient\r\n";

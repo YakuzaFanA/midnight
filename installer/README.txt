@@ -8,8 +8,12 @@ Windows Settings.
 Portable: unzip the whole thing into a folder you can write to, then run
 Midnight.exe. It keeps its saved stuff in the "data" folder next to it.
 
-The download includes Python and FFmpeg. The DJ starts off and needs a separate
-local voice setup to speak.
+The download includes Python and FFmpeg.
+
+The DJ is off by default and is still a work in progress. Its voice needs a
+separate local setup that is not ready for other computers yet, so for now it
+only shows its screen and written lines. Turn it on in Settings if you want to
+try it.
 
 It plays the songs in your Music folder. Use "Add music" on Home for other
 folders or individual songs. Midnight processes covers and tempo in batches.

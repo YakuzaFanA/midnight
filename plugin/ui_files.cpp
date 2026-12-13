@@ -103,6 +103,29 @@ bool LoadHomeFile(const std::wstring& path, Library& out)
     return ParseHome(buffer.str(), out);
 }
 
+std::map<std::wstring, std::wstring> LoadArtistMerges(const std::wstring& path)
+{
+    std::string bytes = ReadFileBytes(path);
+    size_t start = 0;
+    SkipUtf8Bom(bytes, start);
+    std::istringstream stream(bytes.substr(start));
+    std::map<std::wstring, std::wstring> merges;
+    for (std::string line; std::getline(stream, line);) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.find('\0') != std::string::npos)
+            continue;
+        std::wstring wide = FromUtf8(line);
+        if (Utf8(wide) != line)
+            continue;
+        auto fields = Split(wide, L'\t');
+        if (fields.size() == 2 && fields[0].find_first_not_of(L' ') != std::wstring::npos &&
+            fields[1].find_first_not_of(L' ') != std::wstring::npos)
+            merges.emplace(std::move(fields[0]), std::move(fields[1]));
+    }
+    return merges;
+}
+
 std::string SerializeUserPlaylists(const Library& library)
 {
     std::ostringstream out;
@@ -437,4 +460,93 @@ std::string SerializeLyricsOffsets(const std::vector<std::pair<std::wstring, dou
 bool SaveLyricsOffsetsFile(const std::wstring& path, const std::vector<std::pair<std::wstring, double>>& offsets)
 {
     return AtomicWriteBytes(path, SerializeLyricsOffsets(offsets));
+}
+
+
+// The value after "key": in a flat one-line JSON reply, or npos
+static size_t JsonValueAt(const std::string& json, const char* key)
+{
+    const std::string needle = std::string("\"") + key + "\"";
+    size_t at = 0;
+    while ((at = json.find(needle, at)) != std::string::npos) {
+        size_t i = at + needle.size();
+        at = i;
+        while (i < json.size() && json[i] == ' ')
+            ++i;
+        if (i < json.size() && json[i] == ':') {
+            ++i;
+            while (i < json.size() && json[i] == ' ')
+                ++i;
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+std::wstring JsonStringField(const std::string& json, const char* key)
+{
+    size_t i = JsonValueAt(json, key);
+    if (i == std::string::npos || i >= json.size() || json[i] != '"')
+        return {};
+    std::wstring out;
+    std::string raw;  // plain bytes wait here until an escape needs them converted first
+    auto flush = [&] {
+        out += FromUtf8(raw);
+        raw.clear();
+    };
+    for (++i; i < json.size(); ++i) {
+        char c = json[i];
+        if (c == '"') {
+            flush();
+            return out;
+        }
+        if (c != '\\') {
+            raw.push_back(c);
+            continue;
+        }
+        if (++i >= json.size())
+            break;
+        const char e = json[i];
+        if (e == 'u') {
+            if (i + 4 >= json.size())
+                break;
+            unsigned code = 0;
+            for (int k = 1; k <= 4; ++k) {
+                const char h = json[i + k];
+                code = code * 16 + (h >= '0' && h <= '9' ? h - '0' : (h | 32) >= 'a' && (h | 32) <= 'f' ? (h | 32) - 'a' + 10 : 0);
+            }
+            flush();
+            out.push_back((wchar_t)code);
+            i += 4;
+        } else {
+            raw.push_back(e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e);
+        }
+    }
+    return {};  // the string never ended
+}
+
+bool JsonBoolField(const std::string& json, const char* key, bool& out)
+{
+    const size_t i = JsonValueAt(json, key);
+    if (i == std::string::npos)
+        return false;
+    if (json.compare(i, 4, "true") == 0)
+        out = true;
+    else if (json.compare(i, 5, "false") == 0)
+        out = false;
+    else
+        return false;
+    return true;
+}
+
+bool ParseScrobbleStatus(const std::string& json, ScrobbleState& out)
+{
+    bool connected = false, on = false;
+    if (!JsonBoolField(json, "connected", connected) || !JsonBoolField(json, "enabled", on))
+        return false;
+    out.connected = connected;
+    out.on = on;
+    out.user = JsonStringField(json, "user");
+    out.error = JsonStringField(json, "last_error");
+    return true;
 }

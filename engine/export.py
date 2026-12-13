@@ -1,8 +1,11 @@
 import os
+import time
+from collections import Counter, defaultdict
 
 import autolists
 import djset
 import library
+import names
 import taste
 from datafile import write_text
 from library import in_roots
@@ -10,6 +13,8 @@ from store import Store
 
 KINDS_FOR_BROWSE = 'browse'
 TRACK_FIELDS = ('id', 'title', 'artist', 'album', 'genre', 'bpm', 'duration', 'art')
+FREQUENT = 8
+FREQUENT_DAYS = 7
 RECENT = 12
 MOOD_SIZE = 40
 
@@ -127,8 +132,40 @@ def without_doubles(tracks, liked):
     return kept
 
 
+def frequent_tracks(store, by_id, roots=(), now=None, days=FREQUENT_DAYS, limit=FREQUENT):
+    """Up to limit songs with the most positive plays in the last days, one per song_key, ties broken by recency."""
+    now = time.time() if now is None else now
+    eligible = {tid: t for tid, t in by_id.items() if in_roots(tid, roots)}
+    totals = defaultdict(float)
+    latest = {}
+    latest_tid = {}
+    counts = Counter()
+    copies = defaultdict(set)
+    for p in store.plays():
+        tid = p['track_id']
+        if tid not in eligible or (now - p['at']) / 86400 > days:
+            continue
+        weight = taste.play_weight(p['listened'], p['duration'])
+        if weight <= 0:
+            continue
+        group = taste.song_key(eligible[tid]) or tid
+        totals[group] += weight
+        if p['at'] > latest.get(group, -1):
+            latest[group] = p['at']
+        if p['at'] > latest_tid.get(tid, -1):
+            latest_tid[tid] = p['at']
+        counts[tid] += 1
+        copies[group].add(tid)
+    ranked = sorted(totals, key=lambda g: (-totals[g], -latest[g]))[:limit]
+    return [
+        view(max((eligible[tid] for tid in copies[g]),
+                 key=lambda t: (taste.track_preference(t, counts), latest_tid[t['id']])))
+        for g in ranked
+    ]
+
+
 def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
-    """DJ set, auto playlists, recently played, and one browse playlist per mood, in the order the window shows them.
+    """DJ set, frequent 7-day songs, auto playlists, recently played, and one browse playlist per mood, in order.
 
     Your songs holds only what is inside the music folders. dj_set: the session's DJ songs to keep (picked by the DJ
     together with its recorded opening); a new set is built only when there is none."""
@@ -144,7 +181,11 @@ def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
             seen_songs.add(key)
         picked.append(tid)
     dj_tracks = [view(by_id[i]) for i in picked if i in by_id]
-    lists = ([{'name': 'DJ', 'kind': 'dj', 'tracks': dj_tracks}] if dj_tracks else []) + list(data['playlists'])
+    frequent = frequent_tracks(store, by_id, roots)
+    lists = [{'name': 'DJ', 'kind': 'dj', 'tracks': dj_tracks}] if dj_tracks else []
+    if frequent:
+        lists.append({'name': 'Played lately', 'kind': 'frequent', 'tracks': frequent})
+    lists += list(data['playlists'])
     if data['recent']:
         lists.append({'name': 'Recently played', 'kind': 'recent', 'tracks': data['recent']})
     mine = [t for t in store.tracks() if in_roots(t['id'], roots) and on_disk(t['id'])]   # not deleted or moved
@@ -172,8 +213,14 @@ def write_home(store, plays_path, out_path, roots=(), today=None, hour=None):
     """Writes home.tsv for the plugin window, keeping its current DJ set (so a recorded opening still matches the
     first song). The file is replaced in one step so the plugin never reads half of it."""
     before_block = _dj_block(out_path)
-    out_lines = list(lines(home_lists(store, plays_path, roots, today=today, hour=hour,
-                                      dj_set=_dj_paths(before_block))))
+    lists = home_lists(store, plays_path, roots, today=today, hour=hour, dj_set=_dj_paths(before_block))
+    out_lines = list(lines(lists))
+    tracks = {t['id']: t for playlist in lists for t in playlist['tracks']}
+    folder = os.path.dirname(out_path)
+    aliases = names.artist_aliases(tracks.values(), folder or '.')
+    keys = {taste.artist_key(t) for t in tracks.values()}
+    write_text(os.path.join(folder, 'artist_merge.tsv'),
+               ''.join(f'{key}\t{aliases[key]}\n' for key in sorted(keys & aliases.keys()) if key != aliases[key]))
     after_block = _dj_block(out_path)   # the DJ can have written a new set while the lists were built
     if _dj_paths(after_block) and after_block != before_block:
         out_lines = _replace_dj_in_lines(out_lines, after_block)

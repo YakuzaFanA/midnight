@@ -2,6 +2,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -210,6 +212,12 @@ class Scan(unittest.TestCase):
             return result
         return extract
 
+    def test_zero_limit_does_not_check_prefetch_candidates(self):
+        self.song('song.flac')
+        with mock.patch.object(art, '_wants_embedded', wraps=art._wants_embedded) as wants:
+            art._prefetch(self.store, 'cache', limit=0)
+        wants.assert_not_called()
+
     def test_stores_the_cover_path_and_skips_songs_that_have_one(self):
         has = self.song('a.flac', art='x.jpg')
         needs = self.song('b.flac')
@@ -280,6 +288,65 @@ class Scan(unittest.TestCase):
         self.addCleanup(store.close)
         store.upsert_track('x', art='a.jpg')
         self.assertEqual(store.tracks()[0]['art'], 'a.jpg')
+
+
+@unittest.skipUnless(FFMPEG, 'ffmpeg not found')
+class ParallelScan(unittest.TestCase):
+    """The first scan of a big library was one ffmpeg after another: songs are now extracted several at a time."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.store = Store()
+        self.addCleanup(self.store.close)
+        self.cache = os.path.join(self.dir.name, 'art')
+
+    def songs(self, count):
+        songs = []
+        for i in range(count):
+            song = make_song(self.dir.name, f'song{i}.flac', True)
+            self.store.upsert_track(song)
+            songs.append(song)
+        return songs
+
+    def test_songs_are_extracted_at_the_same_time_and_every_cover_is_found(self):
+        songs = self.songs(8)
+        running, most, lock = [0], [0], threading.Lock()
+        real = art._thumbnail
+
+        def slow(*args, **kwargs):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.2)
+            try:
+                return real(*args, **kwargs)
+            finally:
+                with lock:
+                    running[0] -= 1
+
+        with mock.patch.object(art, '_thumbnail', slow):
+            found = art.scan(self.store, self.cache)
+        self.assertGreater(most[0], 1)
+        self.assertEqual(sorted(found), sorted(songs))
+        for song in songs:
+            self.assertTrue(os.path.isfile(found[song]))
+
+    def test_the_batch_limit_still_holds_and_nothing_extra_is_marked_tried(self):
+        songs = self.songs(6)
+        found = art.scan(self.store, self.cache, limit=2)
+        self.assertEqual(len(found), 2)
+        tried = [s for s in songs if self.store.get_meta(art.TRIED_PREFIX + s)]
+        self.assertEqual(len(tried), 2)  # the rest wait for the next run, as before
+        self.assertEqual(len(art.scan(self.store, self.cache, limit=10)), 4)
+
+    def test_a_song_without_a_picture_is_still_tried_once(self):
+        plain = make_song(self.dir.name, 'plain.flac', False)
+        self.store.upsert_track(plain)
+        self.songs(3)
+        self.assertEqual(len(art.scan(self.store, self.cache)), 3)
+        self.assertTrue(self.store.get_meta(art.TRIED_PREFIX + plain))
+        self.assertEqual(art.scan(self.store, self.cache), {})
 
 
 if __name__ == '__main__':

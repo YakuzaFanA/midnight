@@ -68,9 +68,10 @@ class Export(unittest.TestCase):
         scan_and_export(self.dir.name)
         lists = self.parse()
         kinds = [p['kind'] for p in lists]
-        self.assertEqual(kinds[:2], ['dj', 'mood'])
+        self.assertEqual(kinds[:3], ['dj', 'frequent', 'mood'])
         self.assertEqual(lists[0]['name'], 'DJ')
         self.assertEqual(len(lists[0]['tracks']), len(ROWS))
+        self.assertEqual(lists[1]['name'], 'Played lately')
         self.assertIn('repeat', kinds)
         self.assertIn('recent', kinds)
         self.assertEqual(len(taste.MOODS), 13)
@@ -256,7 +257,32 @@ class Export(unittest.TestCase):
 
     def test_no_half_written_file_is_left_behind(self):
         scan_and_export(self.dir.name)
-        self.assertEqual(sorted(os.listdir(self.dir.name)), ['home.tsv', 'plays.jsonl', 'taste.db'])
+        self.assertEqual(sorted(os.listdir(self.dir.name)), ['artist_merge.tsv', 'home.tsv', 'plays.jsonl', 'taste.db'])
+
+    def test_export_writes_and_clears_artist_merges(self):
+        store = Store(os.path.join(self.dir.name, 'taste.db'))
+        self.addCleanup(store.close)
+        for i, artist in enumerate(('Mira Vale', 'Mira Vale (\u30df\u30e9)', '\u30df\u30e9', 'Other Band',
+                                    'Kestrel', 'Kestrel', '\u30b1\u30b9\u30c8\u30ec\u30eb', '\u30b1\u30b9\u30c8\u30ec\u30eb')):
+            store.upsert_track(f'C:\\Music\\merge{i}.flac', title=f'Song {i}', artist=artist,
+                               album='One Album' if i >= 4 else '', duration=200)
+        aliases = os.path.join(self.dir.name, 'artist_aliases.tsv')
+        merges = os.path.join(self.dir.name, 'artist_merge.tsv')
+        with open(aliases, 'w', encoding='utf-8') as f:
+            f.write('Mira Vale\t\u30df\u30e9\tUnlisted Name\n')
+        plays = os.path.join(self.dir.name, 'plays.jsonl')
+        home_path = os.path.join(self.dir.name, 'home.tsv')
+        export.write_home(store, plays, home_path, roots=['C:\\Music'])
+        with open(merges, 'rb') as f:
+            self.assertEqual(f.read(), '\u30b1\u30b9\u30c8\u30ec\u30eb\tkestrel\n\u30df\u30e9\tmira vale\n'.encode('utf-8'))
+
+        with open(aliases, 'w', encoding='utf-8'):
+            pass
+        for i in range(4, 8):
+            store.upsert_track(f'C:\\Music\\merge{i}.flac', album='')
+        export.write_home(store, plays, home_path, roots=['C:\\Music'])
+        with open(merges, 'rb') as f:
+            self.assertEqual(f.read(), b'')
 
     def test_unicode_titles_survive(self):
         with open(os.path.join(self.dir.name, 'plays.jsonl'), 'a', encoding='utf-8') as f:
@@ -283,6 +309,82 @@ class Export(unittest.TestCase):
         self.assertEqual(len(by_kind['library']['tracks']), 2)
         self.assertEqual(len(by_kind['recent']['tracks']), 1)
         self.assertEqual(len(by_kind['dj']['tracks']), 1)
+        self.assertEqual(len(by_kind['frequent']['tracks']), 1)
+
+    def test_played_lately_ranks_by_seven_day_plays_breaks_ties_dedupes_and_filters(self):
+        music = os.path.join(self.dir.name, 'music')
+        other = os.path.join(self.dir.name, 'other')
+        os.makedirs(music)
+        os.makedirs(other)
+        store = Store(os.path.join(self.dir.name, 'freq.db'))
+        self.addCleanup(store.close)
+        now = int(time.time())
+        day = 86400
+
+        def add(path, title, artist, plays=()):
+            store.upsert_track(path, title=title, artist=artist, genre='pop', bpm=110, duration=200)
+            for at, listened in plays:
+                store.record_play(path, listened, 200, at=at)
+
+        p = lambda name: os.path.join(music, name)
+        # 5 plays in last 7 days
+        add(p('top.flac'), 'Top Song', 'A1', [(now - 3600 * (i + 1), 190) for i in range(5)])
+        # Tie at 3 plays: newer_tie played more recently than older_tie
+        add(p('older_tie.flac'), 'Older Tie', 'A2', [(now - 5 * day, 190), (now - 4 * day, 190), (now - 3 * day, 190)])
+        add(p('newer_tie.flac'), 'Newer Tie', 'A3', [(now - 6 * day, 190), (now - 5 * day, 190), (now - 60, 190)])
+        # Duplicate copies (same song_key): 2 plays on mp3 + 2 plays on flac = 4 plays total, one entry kept
+        add(p('dup_a.mp3'), 'Same Song', 'Duo & Guest', [(now - 2 * day, 190), (now - 2 * day + 300, 190)])
+        add(p('dup_b.flac'), 'Same Song (Single Version)', 'Duo', [(now - day, 190), (now - day + 300, 190)])
+        # Six songs with 1 play each so total eligible > 8 (capped at 8)
+        for i in range(6):
+            add(p(f'one_{i}.flac'), f'Single {i}', f'S{i}', [(now - (6 - i) * day + 100, 190)])
+        # Exclusions: old plays (> 7d), skips only (< 30s), unplayed, outside music folder, deleted from disk
+        add(p('old.flac'), 'Old Favorite', 'B1', [(now - 8 * day, 190)] * 10)
+        add(p('skipped.flac'), 'Skipped', 'B2', [(now - 100, 5)] * 10)
+        add(p('unplayed.flac'), 'Unplayed', 'B3', [])
+        add(os.path.join(other, 'outside.flac'), 'Outside', 'B4', [(now - 100, 190)] * 10)
+        add(p('gone.flac'), 'Deleted', 'B5', [(now - 100, 190)] * 10)
+
+        plays_path = os.path.join(self.dir.name, 'plays.jsonl')
+        with mock.patch.object(taste, 'on_disk', side_effect=lambda path: 'gone.flac' not in path):
+            lists = export.home_lists(store, plays_path, roots=[music])
+
+        kinds = [item['kind'] for item in lists]
+        self.assertIn('frequent', kinds)
+        freq_idx = kinds.index('frequent')
+        self.assertEqual(freq_idx, kinds.index('dj') + 1)
+        auto_indices = [i for i, k in enumerate(kinds) if k in ('mood', 'daily', 'repeat', 'discover')]
+        if auto_indices:
+            self.assertLess(freq_idx, min(auto_indices))
+
+        freq = lists[freq_idx]
+        self.assertEqual(freq['name'], 'Played lately')
+        titles = [t['title'] for t in freq['tracks']]
+        self.assertEqual(len(titles), 8)
+        self.assertEqual(titles[0], 'Top Song')
+        self.assertIn(titles[1], ('Same Song', 'Same Song (Single Version)'))
+        self.assertEqual(titles[2], 'Newer Tie')
+        self.assertEqual(titles[3], 'Older Tie')
+        # Remaining 4 slots are the 4 most recently played 1-play songs (Single 5, 4, 3, 2)
+        self.assertEqual(titles[4:], ['Single 5', 'Single 4', 'Single 3', 'Single 2'])
+        for excluded in ('Old Favorite', 'Skipped', 'Unplayed', 'Outside', 'Deleted'):
+            self.assertNotIn(excluded, titles)
+
+    def test_played_lately_omitted_without_recent_plays(self):
+        store = Store()
+        self.addCleanup(store.close)
+        now = int(time.time())
+        store.upsert_track('C:\\Music\\old.flac', title='Old', artist='A', genre='ambient', bpm=70, duration=200)
+        store.upsert_track('C:\\Music\\skip.flac', title='Skip', artist='B', genre='ambient', bpm=70, duration=200)
+        plays_path = os.path.join(self.dir.name, 'plays.jsonl')
+
+        lists_empty = export.home_lists(store, plays_path)
+        self.assertNotIn('frequent', [p['kind'] for p in lists_empty])
+
+        store.record_play('C:\\Music\\old.flac', 190, 200, at=now - 9 * 86400)
+        store.record_play('C:\\Music\\skip.flac', 8, 200, at=now - 60)
+        lists_old_or_skip = export.home_lists(store, plays_path)
+        self.assertNotIn('frequent', [p['kind'] for p in lists_old_or_skip])
 
 
 PLAYS = [

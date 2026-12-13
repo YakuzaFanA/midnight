@@ -177,6 +177,31 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(genres['city pop'], 8.0)
         self.assertEqual(genres['electronic'], 6.0)
 
+    def test_artist_spellings_from_one_album_count_as_one_artist(self):
+        for n in range(3):
+            self.add_track(f'C:\\Music\\t{n}.flac', f'Song {n}', 'Tatsuro Yamashita', duration=240)
+            self.store.upsert_track(f'C:\\Music\\t{n}.flac', album='For You')
+        self.add_track('C:\\Music\\t3.flac', 'Song 3', '山下達郎', duration=240)
+        self.store.upsert_track('C:\\Music\\t3.flac', album='For You')
+        now = ts(2026, 6, 10, 20, 0)
+        for n in range(4):
+            self.store.record_play(f'C:\\Music\\t{n}.flac', 240, 240, now - 100 * (n + 1))
+        result = stats.period_stats(self.store, 'week', now=now)
+        self.assertEqual(len(result['top_artists']), 1)
+        self.assertEqual(result['top_artists'][0]['plays'], 4)
+
+    def test_artists_and_genres_rank_by_plays_not_minutes(self):
+        self.add_track('C:\\Music\\long.flac', 'Long', 'Long Artist', 'prog', duration=1200)
+        self.add_track('C:\\Music\\a.flac', 'A', 'Short Artist', 'pop', duration=100)
+        self.add_track('C:\\Music\\b.flac', 'B', 'Short Artist', 'pop', duration=100)
+        now = ts(2026, 6, 10, 20, 0)
+        self.store.record_play('C:\\Music\\long.flac', 1200, 1200, now - 500)
+        self.store.record_play('C:\\Music\\a.flac', 100, 100, now - 400)
+        self.store.record_play('C:\\Music\\b.flac', 100, 100, now - 300)
+        result = stats.period_stats(self.store, 'week', now=now)
+        self.assertEqual([a['artist'] for a in result['top_artists']], ['Short Artist', 'Long Artist'])
+        self.assertEqual([g['genre'] for g in result['top_genres']], ['pop', 'prog'])
+
     def test_period_edges(self):
         for i in range(8):
             self.add_track(f't{i}', f'Song {i}', 'Artist', 'pop', duration=60)

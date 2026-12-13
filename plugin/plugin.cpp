@@ -21,6 +21,7 @@ struct Track {
     int bpm = 0;
     double duration = 0;
     double start = 0;
+    long long startedAt = 0;
     bool open = false;
 };
 
@@ -131,6 +132,7 @@ private:
         track_.duration = info.duration;
         track_.open = true;
         track_.start = subtrack ? player_->Position() : 0.0;
+        track_.startedAt = time(nullptr);
         position_ = track_.start;
     }
 
@@ -159,6 +161,8 @@ private:
         DWORD written = 0;
         WriteFile(file, text.data(), (DWORD)text.size(), &written, nullptr);
         CloseHandle(file);
+        const double played = std::max(0.0, finite(position_ - track_.start));
+        window_.ScrobbleListen(track_.path, played, track_.startedAt);
     }
 
     HomeWindow window_;

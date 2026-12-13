@@ -2,6 +2,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import bpm
 import library
@@ -15,6 +16,7 @@ WEB_TRIED = 'web_art_tried:'
 FOLDER_NAMES = ('cover.jpg', 'cover.png', 'folder.jpg', 'folder.png')
 MAX_COVER_BYTES = 32 * 1024 * 1024
 MAX_COVER_PIXELS = 32 * 1024 * 1024
+WORKERS = min(8, os.cpu_count() or 2)   # songs whose picture is read at the same time: one ffmpeg each, so a first scan is not one after another
 
 
 def cache_name(path):
@@ -133,6 +135,37 @@ def web_thumbnail(url, cache_dir):
     return _thumbnail(url, os.path.join(cache_dir, name), embedded=False)
 
 
+def _wants_embedded(store, track, can_extract):
+    """(version, check) for a song: whether its embedded picture should be read this run."""
+    song = track['id']
+    try:
+        version = cache_name(song) if os.path.isfile(song) else None
+    except OSError:
+        version = None
+    old = track.get('art')
+    name = os.path.basename(old or '')
+    tried = store.get_meta(TRIED_PREFIX + song)
+    fallback = not old or name.startswith(FOLDER_PREFIX) or name.startswith(WEB_PREFIX)
+    return version, bool(can_extract and version is not None and tried != version and (bool(tried) or fallback))
+
+
+def _prefetch(store, cache_dir, limit):
+    """Reads the pictures of the songs the scan is about to check, several at once. The thumbnails land in the cache folder,
+    so the one-by-one pass that follows finds each one ready. A few more than the batch limit are read, for songs that
+    have no picture."""
+    if limit == 0:
+        return
+    wanted = []
+    for track in store.tracks():
+        if _wants_embedded(store, track, True)[1]:
+            wanted.append(track['id'])
+        if limit is not None and len(wanted) >= limit + WORKERS:
+            break
+    if len(wanted) > 1:
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(lambda song: extract_art(song, cache_dir), wanted))
+
+
 def scan(store, cache_dir, extract=extract_art, limit=None):
     """Checks embedded art once per song version and uses folder covers for single-album folders.
     Returns {track_id: art path} for the covers that changed."""
@@ -143,6 +176,8 @@ def scan(store, cache_dir, extract=extract_art, limit=None):
             store.upsert_track(track['id'], art=path)
             healed[track['id']] = path
     can_extract = extract is not extract_art or bpm.find_ffmpeg()
+    if extract is extract_art and can_extract:
+        _prefetch(store, cache_dir, limit)
     found, folders = {}, {}
     for track in store.tracks():
         song, old = track['id'], track.get('art')
