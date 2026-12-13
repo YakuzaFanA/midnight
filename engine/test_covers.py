@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from unittest import mock
@@ -206,6 +207,71 @@ class CoversTest(unittest.TestCase):
         self.assertEqual(found, 2)
         self.assertEqual(opened.call_count, 1)
         self.assertEqual(slept, [3.0])
+
+    def test_prefill_reads_covers_json_once_per_run(self):
+        covers.write_json(os.path.join(self.dir, covers.CACHE), {'a|one': {'url': 'https://img/one.jpg', 'at': 1000.0}})
+        songs = [
+            {'id': 'a1.flac', 'artist': 'A', 'album': 'One'},
+            {'id': 'a2.flac', 'artist': 'A', 'album': 'One'},
+            {'id': 'b1.flac', 'artist': 'B', 'album': 'Two'},
+            {'id': 'b2.flac', 'artist': 'B', 'album': 'Two'},
+            {'id': 'c1.flac', 'artist': 'C', 'title': 'Single'},
+        ]
+        with mock.patch.object(covers, 'read_json', wraps=covers.read_json) as reader:
+            found = covers.prefill(
+                self.dir, songs,
+                look=lambda a, b: f'https://img/{b.lower()}.jpg',
+                look_song=lambda a, t: f'https://img/{t.lower()}.jpg',
+                gap=0,
+            )
+        self.assertEqual(found, 5)
+        # one read at the start, then one more only after each real lookup (two of them: album Two and the single)
+        self.assertEqual(reader.call_count, 3)
+
+    def test_prefill_does_not_save_over_an_album_another_run_added(self):
+        path = os.path.join(self.dir, covers.CACHE)
+        covers.write_json(path, {'a|one': {'url': 'https://img/one.jpg', 'at': 1000.0}})
+        songs = [{'id': 'a1.flac', 'artist': 'A', 'album': 'One'}, {'id': 'b1.flac', 'artist': 'B', 'album': 'Two'}]
+
+        def look(artist, album):
+            # another process (a song start) saves its own album while prefill is looking this one up
+            saved = covers.read_json(path)
+            saved['z|other'] = {'url': 'https://img/other.jpg', 'at': 1000.0}
+            covers.write_json(path, saved)
+            return f'https://img/{album.lower()}.jpg'
+
+        covers.prefill(self.dir, songs, look=look, look_song=look, gap=0)
+        saved = covers.read_json(path)
+        self.assertIn('z|other', saved)
+        self.assertIn('b|two', saved)
+        self.assertIn('a|one', saved)
+
+    def test_concurrent_finds_do_not_lose_index_entries(self):
+        barrier = threading.Barrier(2)
+        errors = []
+        look = lambda a, b: 'https://img/cover.jpg'  # noqa: E731
+
+        def worker(prefix):
+            try:
+                barrier.wait()
+                for i in range(50):
+                    track = {'id': rf'C:\Music\{prefix}_{i}.flac', 'artist': 'Artist', 'album': 'Album'}
+                    cache = {'artist|album': {'url': 'https://img/cover.jpg', 'at': 1000.0}}
+                    url = covers.find(self.dir, track, look=look, now=1000.0, cache=cache)
+                    self.assertEqual(url, 'https://img/cover.jpg')
+            except BaseException as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=worker, args=('a',)), threading.Thread(target=worker, args=('b',))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        index = covers.read_index(self.dir)
+        expected = {os.path.normcase(rf'C:\Music\{p}_{i}.flac') for p in ('a', 'b') for i in range(50)}
+        self.assertEqual(set(index), expected)
 
 
 if __name__ == '__main__':

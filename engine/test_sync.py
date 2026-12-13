@@ -73,6 +73,30 @@ class Sync(unittest.TestCase):
                     sync.main()
             self.assertIn('Midnight: 0 new plays, 0 tempos measured, home.tsv written', buf.getvalue())
 
+    def test_fresh_data_dir_uses_known_music_folder_or_falls_back_to_home_music(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        def run_fresh(patch_kwargs):
+            with tempfile.TemporaryDirectory() as folder:
+                open(os.path.join(folder, 'plays.jsonl'), 'wb').close()
+                open(os.path.join(folder, 'no_online'), 'wb').close()
+                with mock.patch.dict(os.environ, {'MIDNIGHT_DIR': folder}), \
+                        mock.patch.object(sync, '_windows_music_folder', **patch_kwargs), \
+                        mock.patch.object(sync.library, 'scan'), \
+                        mock.patch.object(sync.bpm, 'estimate_file', return_value=None), \
+                        redirect_stdout(io.StringIO()):
+                    sync.main()
+                with open(os.path.join(folder, sync.library.ROOTS_FILE), encoding='utf-8') as f:
+                    return [line.strip() for line in f if line.strip() and not line.startswith('#')]
+
+        custom = r'D:\Media\Music'
+        self.assertEqual(run_fresh({'return_value': custom}), [custom])
+        fallback = os.path.join(os.path.expanduser('~'), 'Music')
+        self.assertEqual(run_fresh({'side_effect': OSError('unavailable')}), [fallback])
+        self.assertEqual(run_fresh({'return_value': None}), [fallback])
+
 
 if __name__ == '__main__':
     unittest.main()

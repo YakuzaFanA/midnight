@@ -194,17 +194,6 @@ def start_local_server():
     return True
 
 
-def keep_local_alive():
-    """Tells a running local voice someone is still using it, so it does not shut down while idle. True if it answered."""
-    try:
-        request = urllib.request.Request(LOCAL_URL + '/keepalive', b'{}', {'content-type': 'application/json'},
-                                         method='POST')
-        with urllib.request.urlopen(request, timeout=2) as response:
-            return response.status == 200
-    except (OSError, ValueError):
-        return False
-
-
 def synthesize_local(text, out_path):
     """Speaks with the local voice. Returns out_path, or None when the local voice is not ready (it is started if needed)."""
     if not str(text or '').strip():

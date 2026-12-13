@@ -18,10 +18,11 @@ import urllib.request
 import art
 import musicfacts
 from art import WEB_TRIED
-from datafile import online, read_json, write_json, write_text
+from datafile import file_lock, online, read_json, write_json, write_text
 
 CACHE = 'covers.json'      # {"artist|album": {"url": link or "", "at": when looked up}}
 INDEX = 'covers.tsv'
+INDEX_LOCK = 'covers.lock'
 RETRY_DAYS = 30
 MIN_SCORE = 95
 CAA = 'https://coverartarchive.org/release-group/{}/front-250'
@@ -136,18 +137,21 @@ def read_index(data_dir):
     return links
 
 
-def _album_cover(data_dir, track, look=lookup, now=None):
+def _album_cover(data_dir, track, look=lookup, now=None, cache=None):
     artist, album = (track.get('artist') or '').split(';')[0].strip(), track.get('album') or ''
     if not artist or not album:
         return ''
     now = time.time() if now is None else now
+    key = album_key(artist, album)
     cache_path = os.path.join(data_dir, CACHE)
-    entry = read_json(cache_path).get(album_key(artist, album))
+    entry = (read_json(cache_path) if cache is None else cache).get(key)
     if not entry or (not entry.get('url') and now - entry.get('at', 0) >= RETRY_DAYS * 86400):
         entry = {'url': look(artist, album), 'at': now}
-        cache = read_json(cache_path)  # another run may have added albums meanwhile
-        cache[album_key(artist, album)] = entry
-        write_json(cache_path, cache)
+        saved = read_json(cache_path)  # read again: another run may have added albums since prefill read the file
+        saved[key] = entry
+        write_json(cache_path, saved)
+        if cache is not None:
+            cache[key] = entry
     return entry['url']
 
 
@@ -159,29 +163,31 @@ def album_cover(data_dir, track, look=lookup, now=None):
         return ''
 
 
-def _web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None):
+def _web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None, cache=None):
     if track.get('album'):
-        return _album_cover(data_dir, track, look, now)
+        return _album_cover(data_dir, track, look, now, cache=cache)
     artist, title = (track.get('artist') or '').split(';')[0].strip(), track.get('title') or ''
     if not artist or not title:
         return ''
     now = time.time() if now is None else now
     key = 'song:' + album_key(artist, title)
     cache_path = os.path.join(data_dir, CACHE)
-    entry = read_json(cache_path).get(key)
+    entry = (read_json(cache_path) if cache is None else cache).get(key)
     if not entry or (not entry.get('url') and now - entry.get('at', 0) >= RETRY_DAYS * 86400):
         entry = {'url': look_song(artist, title), 'at': now}
-        cache = read_json(cache_path)
-        cache[key] = entry
-        write_json(cache_path, cache)
+        saved = read_json(cache_path)
+        saved[key] = entry
+        write_json(cache_path, saved)
+        if cache is not None:
+            cache[key] = entry
     return entry['url']
 
 
-def web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None):
+def web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None, cache=None):
     """A web cover for a song without one of its own: its album's, else (no album in the tags) the release the song
     is on, found by artist and title. Looked up once per album or song (covers.json). '' when there is none."""
     try:
-        return _web_cover(data_dir, track, look, look_song, now)
+        return _web_cover(data_dir, track, look, look_song, now, cache=cache)
     except musicfacts.FetchError:
         return ''
 
@@ -251,15 +257,15 @@ def prefill(data_dir, tracks, look=lookup, look_song=itunes_song, gap=GAP):
     it up at the start took a few seconds). Pauses only after a real lookup; albums and songs already looked up are
     instant. Returns how many songs have a cover."""
     found = 0
+    cache = read_json(os.path.join(data_dir, CACHE))
     for track in tracks:
         if not online(data_dir):
             break
-        cache = read_json(os.path.join(data_dir, CACHE))
         artist = (track.get('artist') or '').split(';')[0].strip()
         name = track.get('album') or track.get('title') or ''
         key = album_key(artist, name) if track.get('album') else 'song:' + album_key(artist, name)
         fresh = bool(artist and name) and key not in cache
-        if find(data_dir, track, look, look_song):
+        if find(data_dir, track, look, look_song, cache=cache):
             found += 1
         if fresh and gap:
             time.sleep(gap)
@@ -313,19 +319,22 @@ def main(argv):
     return 0
 
 
-def find(data_dir, track, look=lookup, look_song=itunes_song, now=None):
+def find(data_dir, track, look=lookup, look_song=itunes_song, now=None, cache=None):
     """The cover link for a song (the store row: id is the path): its album's cover on the web, else (no album in the
     tags) the release found by artist and title. None when there is none."""
     path = track['id']
     known = read_index(data_dir).get(os.path.normcase(path))
     if known:
         return known[1]
-    link = web_cover(data_dir, track, look, look_song, now)
+    link = web_cover(data_dir, track, look, look_song, now, cache=cache)
     if not link:
         return None
-    links = read_index(data_dir)
-    links[os.path.normcase(path)] = (path, link)
-    write_text(os.path.join(data_dir, INDEX), ''.join(f'{s}\t{u}\n' for s, u in links.values()))
+    with file_lock(os.path.join(data_dir, INDEX_LOCK), wait=10.0) as acquired:
+        if not acquired:
+            raise TimeoutError('covers index lock timed out')
+        links = read_index(data_dir)
+        links[os.path.normcase(path)] = (path, link)
+        write_text(os.path.join(data_dir, INDEX), ''.join(f'{s}\t{u}\n' for s, u in links.values()))
     return link
 
 

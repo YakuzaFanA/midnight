@@ -534,10 +534,6 @@ def make_handler(voice):
                 self.end_headers()
                 return
             self.server.last_request = time.monotonic()
-            if self.path == '/keepalive':
-                self.send_response(200)
-                self.end_headers()
-                return
             try:
                 raw_length = self.headers.get('content-length')
                 size = int(raw_length) if raw_length is not None else 0

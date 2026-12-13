@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import library
-from datafile import data_dir, read_json
+from datafile import data_dir, read_json_kept, replace_with_retry
 from store import Store
 from taste import song_key
 
@@ -34,6 +34,18 @@ MAX_SONG = 2 * 1024 ** 3
 KEEP_FREE = 1024 ** 3
 LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 CODE_TRIES = 5
+_WINDOWS_RESERVED = frozenset({'CON', 'PRN', 'AUX', 'NUL'} | {f'{p}{n}' for p in ('COM', 'LPT') for n in range(1, 10)})
+_WINDOWS_BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _is_reserved(name):
+    check = getattr(os.path, 'isreserved', None)
+    if check is not None:
+        return check(name)
+    if not name or _WINDOWS_BAD_CHARS.search(name) or name.endswith((' ', '.')):
+        return True
+    base = name.split('.', 1)[0].rstrip(' ').upper()
+    return base in _WINDOWS_RESERVED
 
 
 def digest(value):
@@ -55,7 +67,7 @@ def atomic_write(path, body):
                 out.write(body)
                 out.flush()
                 os.fsync(out.fileno())
-            temporary.replace(path)
+            replace_with_retry(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -381,7 +393,7 @@ class SyncData:
         pending_path = folder / 'sync_merge.tsv'
         batch, old_likes, old_lists = pending_merge(pending_path)
         seen_path = folder / 'phone_sync_seen.json'
-        before = read_json(seen_path)
+        before = read_json_kept(seen_path)
         had = before.get('had', {})
         if batch == text(folder / 'sync_merge.applied').strip():
             if batch != before.get('batch'):   # Midnight has added these since the last sync
@@ -511,7 +523,7 @@ class SyncData:
         """The song's own file name when Windows can take it, numbered when another file has it."""
         folder, coded = os.path.split(target)
         stem, extension = os.path.splitext(str(name or ''))
-        if (os.path.basename(stem) != stem or os.path.isreserved(stem + extension) or len(target) - len(coded) + len(stem) > 230
+        if (os.path.basename(stem) != stem or _is_reserved(stem + extension) or len(target) - len(coded) + len(stem) > 230
                 or extension.lower() != os.path.splitext(coded)[1]):
             stem, extension = os.path.splitext(coded)
         path, number = os.path.join(folder, stem + extension), 1

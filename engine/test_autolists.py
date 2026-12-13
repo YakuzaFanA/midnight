@@ -382,6 +382,30 @@ class AutoLists(unittest.TestCase):
         self.assertIn('C:\\Music\\a0_k2.mp3', rewind)
         self.assertNotIn('C:\\Music\\a0_k2_remaster.flac', rewind)
 
+    def test_disliked_artist_removes_bracketed_name_variant_from_daily_mix(self):
+        s = Store()
+        self.addCleanup(s.close)
+        liked = ('Anri', 'Tatsuro Yamashita', 'Mariya Takeuchi', 'Toshiki Kadomatsu')
+        for idx, artist in enumerate(liked):
+            for k in range(4):
+                tid = f'ok_{idx}_{k}'
+                s.upsert_track(tid, title=f'Ok {idx} {k}', artist=artist, genre='city pop', bpm=100, duration=200)
+            s.record_play(f'ok_{idx}_0', 195, 200, NOW - DAY + idx * 210)
+            s.record_play(f'ok_{idx}_1', 195, 200, NOW - DAY + idx * 210 + 100)
+        for k in range(3):
+            tid = f'bad_plain_{k}'
+            s.upsert_track(tid, title=f'Bad Plain {k}', artist='Kingo Hamada', genre='city pop', bpm=100, duration=200)
+            s.record_play(tid, 3, 200, NOW - 2 * DAY - k * 7200)
+        for k in range(4):
+            tid = f'bad_note_{k}'
+            s.upsert_track(tid, title=f'Bad Note {k}', artist='Kingo Hamada (濱田金吾)', genre='city pop', bpm=100, duration=200)
+
+        daily = [p for p in autolists.build(s, TODAY, NOW, hour=22) if p['kind'] == 'daily']
+        self.assertTrue(daily)
+        picked = {tid for p in daily for tid in p['tracks']}
+        self.assertFalse(any(tid.startswith('bad_note_') for tid in picked))
+        self.assertFalse(any(tid.startswith('bad_plain_') for tid in picked))
+
 
 if __name__ == '__main__':
     unittest.main()

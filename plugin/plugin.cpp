@@ -1,7 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
-#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <fstream>
@@ -11,6 +10,7 @@
 
 #include "ui_text.h"
 #include "data_dir.h"
+#include "heard_time.h"
 #include "host_api.h"
 #include "ui_host.h"
 
@@ -80,12 +80,13 @@ public:
             if (!subtrack)
                 window_.SyncQueue();
         } else if (event == PlayerEvent::PositionTick) {
-            position_ = player_->Position();
+            const double position = player_->Position();
+            heard_.Tick(position);
             double dur = track_.duration;
             double playerDur = player_->Duration();
             if (std::isfinite(playerDur) && playerDur > 0.0)
                 dur = playerDur;
-            if (track_.open && djPrep_.ShouldPrepare(position_, dur)) {
+            if (track_.open && djPrep_.ShouldPrepare(position, dur)) {
                 std::wstring nextPath = window_.ResolveNextSongPath(track_.path);
                 if (!nextPath.empty())
                     window_.StartPrepDj(nextPath, track_.path);
@@ -102,14 +103,13 @@ public:
                 window_.OnPlaybackStopped();
             }
             window_.SyncPlayer();
-        } else if (event == PlayerEvent::TrackInfoChanged || event == PlayerEvent::OutputsChanged ||
-                   event == PlayerEvent::QueueChanged || event == PlayerEvent::Seeked ||
-                   event == PlayerEvent::SettingsChanged) {
+        } else if (event == PlayerEvent::TrackInfoChanged || event == PlayerEvent::QueueChanged ||
+                   event == PlayerEvent::Seeked) {
+            if (event == PlayerEvent::Seeked)
+                heard_.Seek(player_->Position());
             window_.SyncPlayer();
             if (event == PlayerEvent::TrackInfoChanged)
                 window_.RefreshImportedTags();
-            if (event == PlayerEvent::OutputsChanged)
-                window_.SyncOutputs();
             if (event == PlayerEvent::QueueChanged)
                 window_.SyncQueue();
         }
@@ -133,7 +133,7 @@ private:
         track_.open = true;
         track_.start = subtrack ? player_->Position() : 0.0;
         track_.startedAt = time(nullptr);
-        position_ = track_.start;
+        heard_.Reset(track_.start);
     }
 
     void Finish()
@@ -144,13 +144,14 @@ private:
         if (directory_.empty())
             return;
         auto finite = [](double value) { return std::isfinite(value) ? value : 0.0; };
+        const double played = heard_.seconds();
         std::ostringstream line;
         line.imbue(std::locale::classic());
         line << "{\"at\":" << (long long)time(nullptr) << ",\"path\":" << JsonString(track_.path)
              << ",\"title\":" << JsonString(track_.title) << ",\"artist\":" << JsonString(track_.artist)
              << ",\"album\":" << JsonString(track_.album) << ",\"genre\":" << JsonString(track_.genre)
              << ",\"bpm\":" << track_.bpm << ",\"duration\":" << finite(track_.duration)
-             << ",\"listened\":" << std::max(0.0, finite(position_ - track_.start)) << "}\n";
+             << ",\"listened\":" << played << "}\n";
         std::string text = line.str();
         // Append access: phone sync can be adding its plays at the same moment, and neither may overwrite the other
         HANDLE file = CreateFileW((directory_ + L"\\plays.jsonl").c_str(), FILE_APPEND_DATA,
@@ -158,11 +159,10 @@ private:
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
             return;
-        DWORD written = 0;
-        WriteFile(file, text.data(), (DWORD)text.size(), &written, nullptr);
+        const bool saved = AppendPlayLine(file, text);
         CloseHandle(file);
-        const double played = std::max(0.0, finite(position_ - track_.start));
-        window_.ScrobbleListen(track_.path, played, track_.startedAt);
+        if (saved)
+            window_.ScrobbleListen(track_.path, played, track_.startedAt);
     }
 
     HomeWindow window_;
@@ -170,7 +170,7 @@ private:
     midnight::PlayerHost* player_ = nullptr;
     std::wstring directory_;
     Track track_;
-    double position_ = 0;
+    HeardTime heard_;
     DjPrepTracker djPrep_;
 };
 

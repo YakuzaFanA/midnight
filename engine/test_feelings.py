@@ -105,6 +105,30 @@ class Lookup(unittest.TestCase):
             with self.assertRaises(ai.AiError):
                 client.complete('s', 'u')
 
+    def test_fill_keeps_locked_feelings_file_and_moves_damaged_one(self):
+        path = os.path.join(self.dir.name, feelings.FILE)
+        saved = {os.path.normcase('C:\\m\\kept.flac'): 'love'}
+        feelings.write_json(path, saved)
+        track = {'id': 'C:\\m\\new.flac', 'title': 'Song', 'artist': 'A', 'genre': 'Pop'}
+        real_open = open
+
+        def locked_open(target, *args, **kwargs):
+            if isinstance(target, (str, os.PathLike)) and os.path.abspath(os.fspath(target)) == os.path.abspath(path):
+                raise PermissionError('locked')
+            return real_open(target, *args, **kwargs)
+
+        with mock.patch('builtins.open', side_effect=locked_open):
+            self.assertEqual(feelings.read(self.dir.name), {})
+            with self.assertRaises(PermissionError):
+                feelings.fill(self.dir.name, [track], FakeClient('love'), wiki=lambda t, a: '')
+        self.assertEqual(feelings.read(self.dir.name), saved)
+
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('{broken')
+        self.assertEqual(feelings.fill(self.dir.name, [track], FakeClient('love'), wiki=lambda t, a: ''), 1)
+        with open(path + '.damaged', encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{broken')
+
 
 class AskingAnthropic(unittest.TestCase):
     def run_main(self, **env):

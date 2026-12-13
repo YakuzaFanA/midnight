@@ -417,6 +417,76 @@ class PhoneSyncTest(unittest.TestCase):
             worker.join(5)
             self.assertFalse(worker.is_alive())
 
+    def test_locked_or_damaged_seen_file_is_not_silently_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            seen = folder / 'phone_sync_seen.json'
+            seen.write_text(json.dumps({'batch': 'b1', 'had': {'': ['C:\\Music\\a.flac']}}), encoding='utf-8')
+            empty = dict(version=1, liked=[], playlists=[], plays=[], songs={})
+            real_open = open
+
+            def locked_open(target, *args, **kwargs):
+                if isinstance(target, (str, os.PathLike)) and os.path.abspath(os.fspath(target)) == os.path.abspath(seen):
+                    raise PermissionError('locked')
+                return real_open(target, *args, **kwargs)
+
+            with mock.patch('builtins.open', side_effect=locked_open):
+                with self.assertRaises(PermissionError):
+                    SyncData(folder).merge(empty)
+            self.assertEqual(json.loads(seen.read_text(encoding='utf-8'))['batch'], 'b1')
+
+            seen.write_text('{corrupt', encoding='utf-8')
+            SyncData(folder).merge(empty)
+            self.assertEqual((folder / 'phone_sync_seen.json.damaged').read_text(encoding='utf-8'), '{corrupt')
+
+    def test_reserved_names_fallback_works_without_os_path_isreserved(self):
+        had = hasattr(os.path, 'isreserved')
+        saved = getattr(os.path, 'isreserved', None)
+        if had:
+            delattr(os.path, 'isreserved')
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                coded = os.path.join(tmp, 'abc-9.flac')
+                for bad in ('CON.flac', 'prn.flac', 'AUX.flac', 'NUL.flac', 'COM1.flac', 'com9.flac',
+                            'LPT1.flac', 'lpt9.flac', 'CON.extra.flac', 'con .flac', 'a?.flac'):
+                    self.assertEqual(os.path.join(tmp, 'abc-9.flac'), SyncData.final_path(coded, bad), bad)
+                for ok in ('A song.flac', 'COM0.flac', 'COM10.flac', 'LPT0.flac', 'CONSOLE.flac', 'NULL.flac'):
+                    self.assertEqual(os.path.join(tmp, ok), SyncData.final_path(coded, ok), ok)
+                for bare in ('CON', 'prn', 'AUX', 'nul', 'COM1', 'com9', 'LPT1', 'lpt9'):
+                    self.assertTrue(phone_sync._is_reserved(bare), bare)
+                for ok_bare in ('COM0', 'COM10', 'LPT0', 'LPT10', 'CONSOLE', 'track'):
+                    self.assertFalse(phone_sync._is_reserved(ok_bare), ok_bare)
+        finally:
+            if had:
+                setattr(os.path, 'isreserved', saved)
+
+    def test_atomic_write_retries_replace_on_permission_error(self):
+        real_replace = os.replace
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'state.json'
+            attempts = {'n': 0}
+
+            def flaky_replace(src, dst):
+                attempts['n'] += 1
+                if attempts['n'] <= 3:
+                    raise PermissionError('reader holds file')
+                return real_replace(src, dst)
+
+            with mock.patch('os.replace', side_effect=flaky_replace), mock.patch('time.sleep') as sleep:
+                phone_sync.atomic_write(target, b'{"ok":true}')
+            self.assertEqual(target.read_bytes(), b'{"ok":true}')
+            self.assertEqual(attempts['n'], 4)
+            self.assertEqual(sleep.call_args_list, [mock.call(0.05)] * 3)
+
+            with mock.patch('os.replace', side_effect=PermissionError('still locked')) as repl, \
+                    mock.patch('time.sleep') as sleep:
+                with self.assertRaises(PermissionError):
+                    phone_sync.atomic_write(target, b'{"ok":false}')
+            self.assertEqual(repl.call_count, 20)
+            self.assertEqual(sleep.call_count, 19)
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ['state.json'])
+            self.assertEqual(target.read_bytes(), b'{"ok":true}')
+
 
 if __name__ == '__main__':
     unittest.main()

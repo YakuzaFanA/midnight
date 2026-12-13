@@ -15,7 +15,7 @@ import urllib.parse
 import ai
 import musicfacts
 import taste
-from datafile import online, read_json, write_json
+from datafile import online, read_json, read_json_kept, write_json
 
 FILE = 'feelings.json'
 BATCH = 150            # songs per run: a big library fills in over a few syncs
@@ -77,7 +77,7 @@ def needs_lookup(track):
 
 def fill(data_dir, tracks, client, wiki=wiki_article, limit=BATCH):
     """Looks up up to limit songs not looked up before. Returns how many were answered."""
-    known = read(data_dir)
+    known = read_json_kept(os.path.join(data_dir, FILE))
     taste.attach_feelings(tracks, data_dir, known={})   # lyrics alone first: no lookup when they already tell
     done = failed = 0
     for track in tracks:

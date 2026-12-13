@@ -30,10 +30,29 @@ class Packing(unittest.TestCase):
             self.assertEqual(sorted(pack.tracked(repo, 'engine')), sorted('engine/' + n for n in names))
 
     def test_tests_and_stress_tests_are_not_shipped(self):
-        for name in ('test_art.py', 'stress_engine.py', 'sesame_server.py', 'voice_base.py', 'dj_voice_ref.wav'):
+        for name in ('test_art.py', 'stress_engine.py', 'sesame_server.py', 'voice_base.py', 'dj_voice_ref.wav', 'evaluate_taste.py'):
             self.assertFalse(pack.shipped(name), name)
         for name in ('taste.py', 'store.py', 'dj.py', 'djlines_bank.json'):
             self.assertTrue(pack.shipped(name), name)
+
+    def test_site_packages_are_copied_and_put_on_the_import_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deps, root = os.path.join(tmp, 'deps'), os.path.join(tmp, 'Midnight')
+            os.makedirs(os.path.join(root, 'python'))
+            open(os.path.join(root, 'python', 'python313._pth'), 'w').close()
+            for name in pack.SITE_PACKAGES:
+                os.makedirs(os.path.join(deps, 'site-packages', name, '__pycache__'))
+                open(os.path.join(deps, 'site-packages', name, 'x.py'), 'w').close()
+                open(os.path.join(deps, 'site-packages', name, '__pycache__', 'x.pyc'), 'w').close()
+            pack.add_site_packages(root, deps)
+            self.assertTrue(os.path.isfile(os.path.join(root, 'python', 'site-packages', 'pykakasi', 'x.py')))
+            self.assertFalse(os.path.exists(os.path.join(root, 'python', 'site-packages', 'pykakasi', '__pycache__')))
+            self.assertIn('site-packages', open(os.path.join(root, 'python', 'python313._pth')).read().split())
+
+    def test_a_missing_package_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                pack.add_site_packages(tmp, tmp)
 
     def test_a_missing_inno_setup_stops_the_build(self):
         with mock.patch.dict(os.environ, {'ProgramFiles': 'nowhere', 'ProgramFiles(x86)': 'nowhere', 'LOCALAPPDATA': 'nowhere'}):

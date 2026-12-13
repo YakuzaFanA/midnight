@@ -56,6 +56,7 @@ bool ParseLikes(const std::string& utf8, std::vector<std::wstring>& out);
 bool LoadLikesFile(const std::wstring& path, std::vector<std::wstring>& out);
 std::string SerializeLikes(const std::vector<std::wstring>& likes);
 bool AtomicWriteBytes(const std::wstring& path, const std::string& data);
+bool AppendPlayLine(HANDLE file, const std::string& text, decltype(&WriteFile) write = WriteFile);
 bool SaveLikesFile(const std::wstring& path, const std::vector<std::wstring>& likes);
 std::string FormatLikeEvent(const std::wstring& songPath, int rating, long long at);
 bool AppendLikeEventFile(const std::wstring& jsonlPath, const std::wstring& songPath, int rating, long long at);
@@ -415,9 +416,6 @@ struct LayoutRects {
     bool sidebarCollapsed = false;
 };
 
-// The Home greeting: fits the hour and the day of the week, changes from day to day, and stays the same within a day
-// (weekday 0 = Sunday, yearDay 0..365, as in struct tm).
-std::wstring HomeGreeting(int hour, int weekday, int yearDay);
 // Heading for Home's top row of most-played songs: changes once a day, stays the same all day.
 std::wstring HomeRowTitle(int day);
 LayoutRects ComputeLayout(int width, int height, bool rightPanelOpen = false, bool outputStrip = false,
@@ -475,6 +473,7 @@ public:
 
     void SetQuery(const std::wstring& query);
     void SetLibrary(Library next);
+    void LibraryChanged();
     void SetArtistMerges(std::map<std::wstring, std::wstring> merges);
     void ClearBrowseTileCache();
     unsigned browse_tile_builds() const { return browse_tile_builds_; }
@@ -489,6 +488,11 @@ public:
     const std::vector<std::wstring>& likes() const { return likes_; }
     const PlaylistItem* ResolvePlaylist(int listIndex, PlaylistItem* scratch) const;
     std::function<bool(TrackItem&)> readAlbumTags;
+    void RefreshAlbumTags();
+    struct PlaylistBuilds {
+        unsigned album = 0, artist = 0, liked = 0, smartPreview = 0;
+    };
+    PlaylistBuilds playlist_builds() const { return playlist_builds_; }
     int LibraryListIndex() const;
     int EnsureLibraryList();
     int AddTracksToPlaylist(int listIndex, const std::vector<TrackItem>& tracks);
@@ -551,7 +555,6 @@ public:
     bool ConsumeSleepFired();
     void ClearSleepTimer();
     bool queue_open() const { return right_panel_ == RightPanel::Queue; }
-    void SetQueueOpen(bool open);
     void SetQueue(const std::wstring& listName, std::vector<QueueItem> nextInQueue, std::vector<QueueItem> nextFromList);
     const std::wstring& queue_list_name() const { return queue_list_name_; }
     const std::vector<QueueItem>& queue_next() const { return queue_next_; }
@@ -622,7 +625,6 @@ public:
     const RECT& forward_btn_rect() const { return forward_btn_rect_; }
     const RECT& sidebar_rect() const { return sidebar_; }
     const RECT& main_rect() const { return main_; }
-    const RECT& right_panel_rect() const { return right_panel_rect_; }
     const RECT& now_view_rect() const { return now_view_rect_; }
     const RECT& now_view_btn_rect() const { return now_view_btn_rect_; }
     const RECT& now_view_close_rect() const { return now_view_close_rect_; }
@@ -631,7 +633,6 @@ public:
     const RECT& now_view_next_queue_rect() const { return now_view_next_queue_rect_; }
     const RECT& now_view_open_queue_rect() const { return now_view_open_queue_rect_; }
     const RECT& home_btn_rect() const { return home_btn_rect_; }
-    const RECT& search_clear_rect() const { return search_clear_rect_; }
     const RECT& browse_btn_rect() const { return browse_btn_rect_; }
     bool library_collapsed() const { return library_collapsed_; }
     bool effective_library_collapsed() const { return effective_library_collapsed_; }
@@ -644,13 +645,11 @@ public:
     bool ClearLibrarySearch();
     bool IsListSaved(int listIndex) const;
     int expanded_shelf() const { return expanded_shelf_; }
-    const RECT& library_collapse_rect() const { return library_collapse_rect_; }
     const RECT& library_create_rect() const { return library_create_rect_; }
     const RECT& library_sort_rect() const { return library_sort_rect_; }
     const RECT& library_search_btn_rect() const { return library_search_btn_rect_; }
     const RECT& library_liked_rect() const { return library_liked_rect_; }
     const RECT& library_songs_rect() const { return library_songs_rect_; }
-    const RECT& library_dj_rect() const { return dj_btn_rect_; }
     const std::vector<RECT>& library_chip_rects() const { return library_chip_rects_; }
     const std::vector<RECT>& library_row_rects() const { return library_row_rects_; }
     const std::vector<RECT>& shortcut_tile_rects() const { return shortcut_tile_rects_; }
@@ -661,20 +660,15 @@ public:
     const RECT& playlist_more_rect() const { return playlist_more_rect_; }
     const RECT& queue_btn_rect() const { return queue_btn_rect_; }
     const RECT& queue_panel_rect() const { return queue_panel_rect_; }
-    const RECT& queue_close_rect() const { return queue_close_rect_; }
     const RECT& queue_clear_rect() const { return queue_clear_rect_; }
     const std::vector<RECT>& queue_next_rects() const { return queue_next_rects_; }
     const std::vector<RECT>& queue_next_remove_rects() const { return queue_next_remove_rects_; }
     const std::vector<RECT>& queue_upcoming_rects() const { return queue_upcoming_rects_; }
-    const std::vector<RECT>& queue_upcoming_remove_rects() const { return queue_upcoming_remove_rects_; }
     const RECT& sleep_btn_rect() const { return sleep_btn_rect_; }
-    const RECT& sleep_menu_rect() const { return sleep_menu_rect_; }
     const std::vector<RECT>& sleep_item_rects() const { return sleep_item_rects_; }
     const RECT& playlist_title_rect() const { return playlist_title_rect_; }
     float rename_caret_x() const { return rename_caret_x_; }
     const RECT& playlist_cover_rect() const { return playlist_cover_rect_; }
-    const RECT& choose_cover_rect() const { return choose_cover_rect_; }
-    const RECT& remove_cover_rect() const { return remove_cover_rect_; }
     const std::vector<RECT>& track_row_rects() const { return track_row_rects_; }
     const std::vector<RECT>& track_heart_rects() const { return track_heart_rects_; }
     const std::vector<RECT>& queued_mark_rects() const { return queued_mark_rects_; }
@@ -726,7 +720,6 @@ public:
     ListeningStats stats;
     const RECT& search_caret_rect() const { return search_caret_rect_; }
     const RECT& avatar_rect() const { return avatar_rect_; }
-    const RECT& settings_btn_rect() const { return settings_btn_rect_; }
     const RECT& setting_crossfade_rect() const { return setting_crossfade_rect_; }
     const RECT& setting_equalizer_rect() const { return setting_equalizer_rect_; }
     const RECT& setting_exclusive_rect() const { return setting_exclusive_rect_; }
@@ -805,9 +798,7 @@ private:
         Seek,
         SetVolume,
         ProfileMenu,
-        OpenSettings,
         OpenPhoneSync,
-        OpenStats,
         SelectStatsPeriod,
         FocusScrobbleToken,
         ScrobbleConnect,
@@ -836,7 +827,6 @@ private:
         ToggleBarLike,
         RenamePlaylistTitle,
         ChoosePlaylistCover,
-        RemovePlaylistCover,
         Browse,
         ToggleLibraryCollapse,
         FilterLibrary,
@@ -1013,10 +1003,14 @@ private:
     int FindLikeIndex(const std::wstring& path) const;
     void ToggleLikePath(const std::wstring& path, int list, int track, Action* action);
     bool ToggleBarLike(Action* action);
-    PlaylistItem BuildLikedPlaylist() const;
-    PlaylistItem BuildArtistPlaylist(const std::wstring& artist) const;
-    PlaylistItem BuildAlbumPlaylist(const std::wstring& album, const std::wstring& artist) const;
-    int Greeting() const;
+    struct CachedPlaylist {
+        unsigned version = 0;
+        std::wstring artist;
+        PlaylistItem list;
+    };
+    const PlaylistItem& LikedPlaylist() const;
+    const PlaylistItem& ArtistPlaylist(const std::wstring& artist, CachedPlaylist& cache) const;
+    const PlaylistItem& AlbumPlaylist() const;
     int DjListIndex() const;
     int ActiveUserList() const;
     std::wstring NextUserPlaylistName() const;
@@ -1053,7 +1047,6 @@ private:
     int side_list_ = -1;  // a library list index, or kLikedList
     int side_scroll_ = 0;
     int side_content_height_ = 0;
-    RECT side_close_rect_{};
     POINT mouse_{-1, -1};
     std::vector<Hit> hits_;
     std::vector<RowHit> row_hits_;
@@ -1081,7 +1074,6 @@ private:
     std::wstring library_query_;
     int expanded_shelf_ = -1;  // -1 = none, 0..3 = shelf index expanded via Show all
     std::vector<std::wstring> unsaved_lists_;
-    RECT library_collapse_rect_{};
     RECT library_create_rect_{};
     RECT library_sort_rect_{};
     RECT library_search_btn_rect_{};
@@ -1152,7 +1144,6 @@ private:
     int stats_period_ = 0;
     RECT search_caret_rect_{};
     RECT avatar_rect_{};
-    RECT settings_btn_rect_{};
     RECT setting_crossfade_rect_{};
     RECT setting_equalizer_rect_{};
     RECT setting_exclusive_rect_{};
@@ -1265,6 +1256,13 @@ private:
     int smart_list_index_ = -1;
     int playing_list_index_ = -1;
     unsigned library_version_ = 1;
+    mutable CachedPlaylist liked_playlist_, artist_playlist_, now_artist_playlist_, album_playlist_;
+    mutable std::wstring album_playlist_name_;
+    mutable std::map<std::wstring, std::pair<unsigned, unsigned>> album_tags_;
+    mutable PlaylistBuilds playlist_builds_;
+    mutable std::vector<TrackItem> smart_preview_picks_;
+    mutable int smart_preview_list_ = -1;
+    mutable unsigned smart_preview_version_ = 0;
     std::vector<TrackItem> suggestions_;
     int suggest_list_ = -1;
     unsigned suggest_version_ = 0;
@@ -1279,13 +1277,10 @@ private:
     int queue_view_height_ = 0;
     RECT queue_btn_rect_{};
     RECT queue_panel_rect_{};
-    RECT queue_list_rect_{};
-    RECT queue_close_rect_{};
     RECT queue_clear_rect_{};
     std::vector<RECT> queue_next_rects_;
     std::vector<RECT> queue_next_remove_rects_;
     std::vector<RECT> queue_upcoming_rects_;
-    std::vector<RECT> queue_upcoming_remove_rects_;
     bool queue_drag_armed_ = false;
     int queue_drag_section_ = 0;
     int queue_drag_from_ = -1;
@@ -1299,8 +1294,6 @@ private:
     float rename_caret_x_ = 0.0f;
     RECT playlist_cover_rect_{};
     RECT playlist_header_rect_{};
-    RECT choose_cover_rect_{};
-    RECT remove_cover_rect_{};
     std::vector<RECT> track_row_rects_;
     std::vector<RECT> track_heart_rects_;
     std::vector<RECT> queued_mark_rects_;

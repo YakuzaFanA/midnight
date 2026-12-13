@@ -18,7 +18,26 @@ bool AtomicWriteBytes(const std::wstring& path, const std::string& data)
     DWORD written = 0;
     bool ok = WriteFile(file, data.data(), (DWORD)data.size(), &written, nullptr) && written == data.size() && FlushFileBuffers(file);
     CloseHandle(file);
-    return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok)
+        return false;
+    for (int retries = 0; !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); ++retries) {
+        const DWORD error = GetLastError();
+        if (retries == 20 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
+            return false;
+        Sleep(50);
+    }
+    return true;
+}
+
+bool AppendPlayLine(HANDLE file, const std::string& text, decltype(&WriteFile) write)
+{
+    DWORD written = 0;
+    const BOOL ok = write(file, text.data(), (DWORD)text.size(), &written, nullptr);
+    if (written != text.size()) {
+        write(file, "\n", 1, &written, nullptr);
+        return false;
+    }
+    return ok != FALSE;
 }
 
 namespace {

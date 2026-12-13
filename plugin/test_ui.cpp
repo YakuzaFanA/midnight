@@ -1,8 +1,16 @@
 ﻿// Renders the view to PNG files and checks navigation. Usage: test_ui <output folder>
 #include "album_names.h"
 #include "discord_presence.h"
+#include "heard_time.h"
+#include "launch.h"
 #include "ui_text.h"
 #include "ui_view.h"
+
+// Optional host test links ui_host.cpp and player.cpp with test_player.cpp's fake audio.
+#ifdef MIDNIGHT_TEST_HOST
+#include "ui_host.h"
+#include "../app/player.h"
+#endif
 
 #include <algorithm>
 using std::max;
@@ -12,13 +20,16 @@ using std::min;
 #include <shellapi.h>
 
 #include <cmath>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <set>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
 
 #include "ui_view.h"
 
@@ -140,11 +151,310 @@ static bool Find(View& view, int* fx, int* fy, bool (*match)(View&, int, int))
     return false;
 }
 
+#ifdef MIDNIGHT_TEST_HOST
+static void CheckDjQueue(const std::wstring& folder)
+{
+    struct Host : midnight::AppHost {
+        explicit Host(const std::wstring& dir) : player(dir) {}
+        ::Player player;
+        midnight::PlayerHost* Player() override { return &player; }
+        void SetEventHandler(std::function<void(midnight::PlayerEvent, int)>) override {}
+        midnight::WindowHost* AttachWindow(midnight::WindowEvents*) override { return nullptr; }
+        void DetachWindow() override {}
+        void ReadSettings(SettingsState&) override {}
+        void ApplySettings(const SettingsState&) override {}
+        std::array<float, 32> Spectrum() override { return {}; }
+        int Waveform(float*, int) override { return 0; }
+        bool ReadTrackInfo(const std::wstring&, TrackItem&) override { return false; }
+    } host(folder);
+    HomeWindow window;
+    if (!AtomicWriteBytes(folder + L"\\no_discord", "")) {
+        CHECK(false);
+        return;
+    }
+    CHECK(window.Install(&host, folder));
+    auto* list = host.player.CreatePlaylist(L"DJ");
+    auto current = list->Add(L"current.flac");
+    list->Add(L"playlist-next.flac");
+    auto first = list->Add(L"queued-first.flac");
+    auto second = list->Add(L"queued-second.flac");
+    CHECK(host.player.PlayItem(current));
+    CHECK(window.ResolveNextSongPath(current->Path()) == L"playlist-next.flac");
+    CHECK(host.player.Queue().Add(first));
+    CHECK(host.player.Queue().Add(second));
+    CHECK(window.ResolveNextSongPath(current->Path()) == first->Path());
+    CHECK(host.player.Queue().MoveAt(1, 0));
+    CHECK(window.ResolveNextSongPath(current->Path()) == second->Path());
+    host.player.Next();
+    CHECK(host.player.CurrentItem() == second);
+    CHECK(window.ResolveNextSongPath(second->Path()) == first->Path());
+    window.Uninstall();
+}
+#endif
+
+struct PlayLineWriter {
+    std::string bytes;
+    DWORD firstWrite;
+    BOOL firstResult;
+    int calls = 0;
+
+    static BOOL WINAPI Write(HANDLE file, LPCVOID data, DWORD size, LPDWORD written, LPOVERLAPPED)
+    {
+        auto& writer = *static_cast<PlayLineWriter*>(file);
+        bool first = writer.calls++ == 0;
+        *written = first ? (std::min)(size, writer.firstWrite) : size;
+        writer.bytes.append(static_cast<const char*>(data), *written);
+        return first ? writer.firstResult : TRUE;
+    }
+};
+
+static void CheckPagePaints(const std::wstring& folder, bool timing)
+{
+    View view;
+    Library library{{{L"Your songs", L"library", {}}, {L"Playing", L"user", {}},
+                     {L"Viewing", L"user", {}}}};
+    std::vector<std::wstring> likes;
+    const int size = timing ? 6000 : 60;
+    for (int i = 0; i < size; ++i) {
+        TrackItem song = TrackFromPath(L"C:\\Music\\song" + std::to_wstring(i) + L".mp3");
+        song.artist = i < 24 ? L"Band" : L"Artist " + std::to_wstring(i % 250);
+        song.album = i < 24 ? L"Album" : L"Album " + std::to_wstring(i / 12);
+        song.genre = L"Rock";
+        song.bpm = 100;
+        if (i % (size / 60) == 0)
+            likes.push_back(song.path);
+        if (i < 6)
+            library.lists[i < 3 ? 1 : 2].tracks.push_back(song);
+        library.lists[0].tracks.push_back(std::move(song));
+    }
+    view.SetLibrary(library);
+    view.SetLikes(likes);
+    const std::wstring home = folder + L"\\paint_home.tsv";
+    CHECK(AtomicWriteBytes(home, ""));
+    int tagReads = 0;
+    view.readAlbumTags = [&](TrackItem&) {
+        ++tagReads;
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        return GetFileAttributesExW(home.c_str(), GetFileExInfoStandard, &attributes) != FALSE;
+    };
+    auto paint = [&](const char* name) {
+        const auto first = RenderPixels(view);
+        const int frames = timing ? 200 : 4;
+        HDC dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB};
+        void* bits = nullptr;
+        HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < frames; ++i)
+            view.Paint(dc, W, H);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        GdiFlush();
+        CHECK(bits && std::memcmp(bits, first.data(), first.size() * sizeof(first[0])) == 0);
+        if (timing) {
+            uint32_t hash = 2166136261u;
+            for (uint32_t pixel : first)
+                hash = (hash ^ pixel) * 16777619u;
+            printf("%s: %.3f ms/paint (%d paints), pixels %08x\n", name,
+                   std::chrono::duration<double, std::milli>(elapsed).count() / frames, frames, hash);
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    };
+    view.OpenAlbumPage(L"Album", L"Band");
+    paint("Album");
+    CHECK(tagReads == 24);
+    CHECK(view.playlist_builds().album == 1);
+    view.OpenArtistPage(L"Band");
+    paint("Artist");
+    CHECK(view.playlist_builds().artist == 1);
+    auto liked = view.library_liked_rect();
+    Action action;
+    view.Click((liked.left + liked.right) / 2, (liked.top + liked.bottom) / 2, &action);
+    CHECK(view.page() == View::Page::Liked);
+    paint("Liked");
+    CHECK(view.playlist_builds().liked == 1);
+    NowPlaying now;
+    now.shuffleMode = ShuffleMode::Smart;
+    view.SetNowPlaying(now);
+    view.OpenPlaylistPage(2);
+    view.SetPlayingListIndex(1);
+    paint("Smart Shuffle (other playlist)");
+    CHECK(view.playlist_builds().smartPreview == 1);
+    if (timing)
+        return;
+
+    view.OpenAlbumPage(L"Album", L"Artist 24");
+    PlaylistItem page;
+    CHECK(view.ResolvePlaylist(View::kAlbumList, &page) && page.tracks.empty());
+    view.OpenAlbumPage(L"Album");
+    paint("Album with another filter");
+    CHECK(view.playlist_builds().album == 3 && tagReads == 24);
+
+    view.OpenPlaylistPage(2);
+    view.SetPlayingListIndex(1);
+    const auto smartBefore = RenderPixels(view);
+    TrackItem added = TrackFromPath(L"C:\\Music\\Added.mp3");
+    added.album = L"Album";
+    added.artist = L"Band";
+    CHECK(view.AddTracksToPlaylist(2, {added}) == 1);
+    CHECK(RenderPixels(view) != smartBefore);
+    CHECK(view.playlist_builds().smartPreview == 2);
+    view.OpenAlbumPage(L"Album", L"Band");
+    paint("Album after playlist edit");
+    CHECK(view.ResolvePlaylist(View::kAlbumList, &page) && page.tracks.size() == 25);
+    CHECK(page.tracks.back().path == added.path);
+    CHECK(view.playlist_builds().album == 4 && tagReads == 49);
+
+    view.OpenArtistPage(L"Band");
+    paint("Artist after playlist edit");
+    CHECK(view.ResolvePlaylist(View::kArtistList, &page) && page.tracks.size() == 25);
+    CHECK(view.playlist_builds().artist == 2);
+    const auto artistBefore = RenderPixels(view);
+    view.SetArtistMerges({{L"artist 24", L"band"}});
+    CHECK(RenderPixels(view) != artistBefore);
+    CHECK(view.ResolvePlaylist(View::kArtistList, &page) && page.tracks.size() == 26);
+    CHECK(view.playlist_builds().artist == 3);
+    library.lists[0].tracks[0].title = L"Reloaded title";
+    view.SetLibrary(std::move(library));
+    paint("Artist after reload");
+    CHECK(view.ResolvePlaylist(View::kArtistList, &page) && page.tracks.size() == 25);
+    CHECK(page.tracks.front().title == L"Reloaded title");
+    CHECK(view.playlist_builds().artist == 4);
+    view.OpenAlbumPage(L"Album", L"Band");
+    paint("Album after reload");
+    CHECK(view.ResolvePlaylist(View::kAlbumList, &page) && page.tracks.size() == 24);
+    CHECK(page.tracks.front().title == L"Reloaded title");
+    CHECK(view.playlist_builds().album == 5 && tagReads == 73);
+
+    now.path = likes.front();
+    now.title = L"Reloaded title";
+    now.state = 1;
+    view.SetNowPlaying(now);
+    liked = view.library_liked_rect();
+    view.Click((liked.left + liked.right) / 2, (liked.top + liked.bottom) / 2, &action);
+    const auto likedBefore = RenderPixels(view);
+    CHECK(view.ResolvePlaylist(View::kLikedList, &page) && page.tracks.front().title == L"Reloaded title");
+    RECT heart = view.heart_btn_rect();
+    view.Click((heart.left + heart.right) / 2, (heart.top + heart.bottom) / 2, &action);
+    CHECK(action.type == Action::UnlikeTrack);
+    CHECK(RenderPixels(view) != likedBefore);
+    CHECK(view.ResolvePlaylist(View::kLikedList, &page) && page.tracks.size() == likes.size() - 1);
+    CHECK(view.playlist_builds().liked == 3);
+}
+
 int main(int argc, char** argv)
 {
     std::wstring folder = argc > 1 ? std::wstring(argv[1], argv[1] + strlen(argv[1])) : L".";
     GdiplusScope gdiplus;
     View::animations_enabled = false;  // the layout and click tests below expect screens to change at once; animations have their own tests at the end
+    if (argc > 2 && std::string(argv[2]) == "--paint-timing") {
+        CheckPagePaints(folder, true);
+        return failures != 0;
+    }
+    CheckPagePaints(folder, false);
+
+#ifdef MIDNIGHT_TEST_HOST
+    CheckDjQueue(folder);
+#endif
+
+    {
+        const std::wstring app = folder + L"\\Midnight test app";
+        const std::wstring pythonDir = app + L"\\python";
+        const std::wstring python = pythonDir + L"\\python.exe";
+        const auto clean = [&] {
+            DeleteFileW(python.c_str());
+            RemoveDirectoryW(pythonDir.c_str());
+            RemoveDirectoryW(app.c_str());
+        };
+        clean();  // a leftover from an earlier run in the same folder
+        CHECK(CreateDirectoryW(app.c_str(), nullptr));
+        CHECK(PythonCommand(L"-B stats.py --tsv", app) == L"python -B stats.py --tsv");
+        CHECK(CreateDirectoryW(pythonDir.c_str(), nullptr));
+        HANDLE file = CreateFileW(python.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(file != INVALID_HANDLE_VALUE);
+        if (file != INVALID_HANDLE_VALUE)
+            CloseHandle(file);
+        CHECK(PythonCommand(L"-B stats.py --tsv", app) == L"\"" + python + L"\" -B stats.py --tsv");
+        clean();
+    }
+
+    {
+        HeardTime heard;
+        heard.Reset(0);
+        for (int i = 1; i <= 10; ++i)
+            heard.Tick(i);
+        CHECK(heard.seconds() == 10);
+        heard.Seek(230);
+        CHECK(heard.seconds() == 10);
+        heard.Tick(231);
+        CHECK(heard.seconds() == 11);
+        heard.Seek(5);
+        CHECK(heard.seconds() == 11);
+        heard.Tick(6);
+        CHECK(heard.seconds() == 12);
+        Sleep(50);  // paused, no position ticks
+        CHECK(heard.seconds() == 12);
+        heard.Tick(7);
+        CHECK(heard.seconds() == 13);
+        heard.Tick(37);
+        CHECK(heard.seconds() == 13);
+        heard.Tick(38);
+        CHECK(heard.seconds() == 14);
+        heard.Reset(90);
+        CHECK(heard.seconds() == 0);
+        heard.Tick(91);
+        CHECK(heard.seconds() == 1);
+    }
+
+    {
+        PlayLineWriter full{{}, 3, TRUE};
+        CHECK(AppendPlayLine(&full, "{}\n", PlayLineWriter::Write));
+        CHECK(full.bytes == "{}\n" && full.calls == 1);
+
+        PlayLineWriter partial{{}, 1, TRUE};
+        CHECK(!AppendPlayLine(&partial, "{}\n", PlayLineWriter::Write));
+        CHECK(partial.bytes == "{\n" && partial.calls == 2);
+
+        PlayLineWriter failed{{}, 0, FALSE};
+        CHECK(!AppendPlayLine(&failed, "{}\n", PlayLineWriter::Write));
+        CHECK(failed.bytes == "\n" && failed.calls == 2);
+    }
+
+    {
+        const std::wstring path = folder + L"\\atomic-write.txt";
+        auto read = [&] {
+            std::ifstream in(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto open = [&] {
+            return CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        };
+        CHECK(AtomicWriteBytes(path, "old"));
+        HANDLE reader = open();
+        CHECK(reader != INVALID_HANDLE_VALUE);
+        if (reader != INVALID_HANDLE_VALUE) {
+            std::thread release([reader] {
+                Sleep(200);
+                CloseHandle(reader);
+            });
+            CHECK(AtomicWriteBytes(path, "new"));
+            release.join();
+            CHECK(read() == "new");
+        }
+
+        CHECK(AtomicWriteBytes(path, "kept"));
+        reader = open();
+        CHECK(reader != INVALID_HANDLE_VALUE);
+        if (reader != INVALID_HANDLE_VALUE) {
+            CHECK(!AtomicWriteBytes(path, "blocked"));
+            CloseHandle(reader);
+            CHECK(read() == "kept");
+        }
+    }
 
     CHECK(AlbumKey(L"Midnight Cruisin'") == L"midnight cruisin'");
     CHECK(AlbumKey(L"midnight cruisin' (2020 Remastered)") == L"midnight cruisin'");
@@ -157,6 +467,15 @@ int main(int argc, char** argv)
     CHECK(AlbumKey(L"Album (Expanded) [Anniversary] (Bonus) [Stereo]") == L"album");
     CHECK(AlbumKey(L"Album (x2020) [2020x]") == L"album (x2020) [2020x]");
     CHECK(AlbumKey(L"\u0130 (ED\u0130TION)") == L"i\u0307");
+
+    CHECK(NormArtistKey(L"Kingo Hamada (\u6ff1\u7530\u91d1\u543e)") == L"kingo hamada");
+    CHECK(NormArtistKey(L"Daft Punk;Pharrell Williams;Nile Rodgers") == L"daft punk");
+    CHECK(NormArtistKey(L"TOTO") == L"toto");
+    CHECK(NormArtistKey(L"Anri [live]") == L"anri");
+    CHECK(NormArtistKey(L"(Unknown)") == L"(unknown)");
+    CHECK(NormArtistKey(L"\t (Unknown  Artist) ; Guest") == L"(unknown  artist)");
+    CHECK(NormArtistKey(L"  Daft [live]Punk\u00a0 (2020) ") == L"daft punk");
+    CHECK(NormArtistKey(L"  ; Guest").empty());
 
     {
         View view;
@@ -198,6 +517,7 @@ int main(int argc, char** argv)
                    hit.list == View::kAlbumList && hit.track == 0;
         }));
         ready = true;
+        view.RefreshAlbumTags();
         RenderPixels(view, 1024, 768);
         CHECK(view.ResolvePlaylist(action.list, &album) == &album);
         CHECK(!album.albumTagsPending);
@@ -288,7 +608,7 @@ int main(int argc, char** argv)
         View view;
         Library library;
         CHECK(ParseHome("P\tYour songs\tlibrary\n"
-                        "T\tone.mp3\tOne\tSome Artist [Note]\t\t0\t0\t\tSame Album\n"
+                        "T\tone.mp3\tOne\tSome Artist [Note];Guest Artist\t\t0\t0\t\tSame Album\n"
                         "T\ttwo.mp3\tTwo\tSome Artist\t\t0\t0\t\tSame Album\n"
                         "T\tthree.mp3\tThree\t\xe3\x83\x9f\xe3\x83\xa9\t\t0\t0\tcover.jpg\tSame Album\n"
                         "T\tfour.mp3\tFour\tOther Band\t\t0\t0\t\tSame Album\n", library));
@@ -510,12 +830,20 @@ int main(int argc, char** argv)
         std::ifstream host(path.substr(0, path.find_last_of("/\\") + 1) + "ui_host.cpp");
         CHECK(host.is_open());
         std::string hostSource((std::istreambuf_iterator<char>(host)), {});
+        CHECK(hostSource.find("CreateProcessW") == std::string::npos);
+        const auto nextStart = hostSource.find("std::wstring HomeWindow::ResolveNextSongPath(");
+        CHECK(nextStart != std::string::npos);
+        if (nextStart != std::string::npos) {
+            const auto next = hostSource.substr(nextStart, hostSource.find("\n}", nextStart) - nextStart);
+            const auto current = next.find("CurrentItem()");
+            CHECK(current != std::string::npos && next.find("Queue().Item(0)") < current);
+        }
         const auto statsStart = hostSource.find("void HomeWindow::StartStats(");
         CHECK(statsStart != std::string::npos);
         if (statsStart != std::string::npos) {
             const auto stats = hostSource.substr(statsStart, hostSource.find("\n}", statsStart) - statsStart);
             CHECK(stats.find("engine_path.txt") != std::string::npos && stats.find("stats.py --period") != std::string::npos);
-            CHECK(stats.find("CreateProcessW") != std::string::npos && stats.find("CREATE_NO_WINDOW") != std::string::npos);
+            CHECK(stats.find("LaunchEngineProcess(command, engine, CREATE_NO_WINDOW, startup, process, TRUE)") != std::string::npos);
             CHECK(stats.find("WaitForSingleObject") == std::string::npos && stats.find("ReadFile(") == std::string::npos);
         }
         const auto logStart = hostSource.find("std::ofstream OpenUiLog(");
@@ -1056,14 +1384,15 @@ int main(int argc, char** argv)
     // DJ command line builder (spaces, double quotes, backslashes, --prev) + CommandLineToArgvW round-trip
     {
         CHECK(BuildDjCommand(L"").empty());
-        auto roundTrip = [](const std::wstring& songPath) {
+        const std::wstring prefix = PythonCommand(L"dj.py ");
+        auto roundTrip = [&prefix](const std::wstring& songPath) {
             std::wstring cmd = BuildDjCommand(songPath);
+            CHECK(cmd.find(prefix) == 0);
             int argc = 0;
             LPWSTR* argv = CommandLineToArgvW(cmd.c_str(), &argc);
             CHECK(argv != nullptr);
             CHECK(argc == 3);
             if (argv && argc == 3) {
-                CHECK(std::wstring(argv[0]) == L"python");
                 CHECK(std::wstring(argv[1]) == L"dj.py");
                 CHECK(std::wstring(argv[2]) == songPath);
             }
@@ -1071,19 +1400,19 @@ int main(int argc, char** argv)
                 LocalFree(argv);
             return cmd;
         };
-        CHECK(roundTrip(L"C:\\Music\\a.flac") == L"python dj.py \"C:\\Music\\a.flac\"");
-        CHECK(roundTrip(L"C:\\My Music\\Chill Mix\\01 Track.flac") == L"python dj.py \"C:\\My Music\\Chill Mix\\01 Track.flac\"");
+        CHECK(roundTrip(L"C:\\Music\\a.flac") == prefix + L"\"C:\\Music\\a.flac\"");
+        CHECK(roundTrip(L"C:\\My Music\\Chill Mix\\01 Track.flac") == prefix + L"\"C:\\My Music\\Chill Mix\\01 Track.flac\"");
         roundTrip(L"C:\\My Music\\Say \"Hi\" \\\"Test\".flac");
         roundTrip(L"C:\\Music\\Trailing\\");
 
         std::wstring nextPath = L"C:\\My Music\\Next \"Song\"\\.flac";
         std::wstring prevPath = L"C:\\My Music\\Prev \"Track\"\\";
         std::wstring cmdPrev = BuildDjCommand(nextPath, prevPath);
+        CHECK(cmdPrev.find(prefix) == 0);
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(cmdPrev.c_str(), &argc);
         CHECK(argv != nullptr && argc == 5);
         if (argv && argc == 5) {
-            CHECK(std::wstring(argv[0]) == L"python");
             CHECK(std::wstring(argv[1]) == L"dj.py");
             CHECK(std::wstring(argv[2]) == nextPath);
             CHECK(std::wstring(argv[3]) == L"--prev");
@@ -1174,36 +1503,6 @@ int main(int argc, char** argv)
         CHECK(wideLayout.main.right == wideLayout.rightPanel.left - 8);
         CHECK(wideLayout.nowBar.left == 8 && wideLayout.nowBar.right == 1280 - 8);
         CHECK(wideLayout.nowBar.bottom - wideLayout.nowBar.top == 80);
-
-        // Home greeting: fits the hour, has weekday touches, varies by day, stays put within a day
-        {
-            auto in = [](const std::wstring& g, std::initializer_list<const wchar_t*> pool) {
-                for (const wchar_t* p : pool)
-                    if (g == p)
-                        return true;
-                return false;
-            };
-            const auto late = {L"Late night", L"Still up?", L"Night owl hours", L"Good night"};
-            const auto morning = {L"Good morning", L"Morning", L"Easy morning", L"Rise and shine"};
-            const auto afternoon = {L"Good afternoon", L"Afternoon", L"Afternoon break"};
-            const auto evening = {L"Good evening", L"Evening", L"Winding down", L"Tonight"};
-            for (int day = 0; day < 8; ++day) {
-                CHECK(in(HomeGreeting(2, 2, day), late) && in(HomeGreeting(23, 2, day), late));
-                CHECK(in(HomeGreeting(5, 2, day), morning) && in(HomeGreeting(11, 2, day), morning));
-                CHECK(in(HomeGreeting(12, 2, day), afternoon) && in(HomeGreeting(17, 2, day), afternoon));
-                CHECK(in(HomeGreeting(18, 2, day), evening) && in(HomeGreeting(22, 2, day), evening));
-            }
-            CHECK(HomeGreeting(19, 2, 100) == HomeGreeting(21, 2, 100));  // same band, same day: no flicker
-            std::set<std::wstring> seen;
-            for (int day = 0; day < 8; ++day)
-                seen.insert(HomeGreeting(19, 2, day));
-            CHECK(seen.size() >= 3);  // the wording changes from day to day
-            CHECK(HomeGreeting(20, 5, 10) == L"Happy Friday");
-            CHECK(HomeGreeting(16, 5, 10) != L"Happy Friday");
-            CHECK(HomeGreeting(9, 6, 10) == L"Saturday morning");
-            CHECK(HomeGreeting(9, 0, 10) == L"Slow Sunday");
-            CHECK(!HomeGreeting(-1, -1, -1).empty() && !HomeGreeting(48, 9, 400).empty());
-        }
 
         // Home top row: daily title rotation, frequent song tiles, click -> PlayList(list, track), empty/missing collapse,
         // and absence from sidebar and search

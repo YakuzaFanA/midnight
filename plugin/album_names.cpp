@@ -38,13 +38,27 @@ std::wstring NormalizeName(const std::wstring& name)
     });
 }
 
+bool IsNameSpace(wchar_t ch)
+{
+    return u_isUWhiteSpace(ch) || (ch >= 0x1c && ch <= 0x1f);
+}
+
+std::wstring LowerName(const std::wstring& name)
+{
+    if (name.empty())
+        return {};
+    return TransformName(name, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
+        return u_strToLower(out, capacity, name.data(), static_cast<int32_t>(name.size()), "", error);
+    });
+}
+
 std::wstring FoldName(const std::wstring& name)
 {
     std::wstring joined;
     joined.reserve(name.size());
     bool space = false;
     for (wchar_t ch : name) {
-        if (u_isUWhiteSpace(ch) || (ch >= 0x1c && ch <= 0x1f)) {
+        if (IsNameSpace(ch)) {
             space = !joined.empty();
             continue;
         }
@@ -53,11 +67,7 @@ std::wstring FoldName(const std::wstring& name)
         joined.push_back(ch);
         space = false;
     }
-    if (joined.empty())
-        return joined;
-    return TransformName(joined, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
-        return u_strToLower(out, capacity, joined.data(), static_cast<int32_t>(joined.size()), "", error);
-    });
+    return LowerName(joined);
 }
 
 URegularExpression* ReleaseNotePattern()
@@ -101,12 +111,29 @@ std::wstring TrackTitleKey(const std::wstring& title)
 
 std::wstring NormArtistKey(const std::wstring& raw)
 {
-    std::wstring name = FoldName(raw);
-    while (!name.empty() && (name.back() == L')' || name.back() == L']')) {
-        size_t open = name.rfind(name.back() == L')' ? L'(' : L'[');
-        if (open == std::wstring::npos || open == 0)
+    const std::wstring name = raw.substr(0, raw.find(L';'));
+    std::wstring stripped;
+    size_t start = 0;
+    for (size_t open = name.find_first_of(L"(["); open != std::wstring::npos;
+         open = name.find_first_of(L"([", start)) {
+        const size_t close = name.find_first_of(L")]", open + 1);
+        if (close == std::wstring::npos)
             break;
-        name.resize(name.find_last_not_of(L' ', open - 1) + 1);
+        stripped.append(name, start, open - start);
+        stripped.push_back(L' ');
+        start = close + 1;
     }
-    return name;
+    if (start == 0)
+        return FoldName(name);
+    stripped.append(name, start, std::wstring::npos);
+    std::wstring key = FoldName(stripped);
+    if (!key.empty())
+        return key;
+
+    size_t first = 0, end = name.size();
+    while (first < end && IsNameSpace(name[first]))
+        ++first;
+    while (end > first && IsNameSpace(name[end - 1]))
+        --end;
+    return LowerName(name.substr(first, end - first));
 }

@@ -1,5 +1,6 @@
 #include "ui_text.h"
 #include "ui_host.h"
+#include "launch.h"
 
 #include <mmsystem.h>
 #include <shellapi.h>
@@ -307,7 +308,7 @@ void HomeWindow::Uninstall()
     player_ = nullptr;
     host_ = nullptr;
     presence_.reset();  // clears the Discord status
-    view_.ReleaseArt();  // the cached covers, shadows and fonts are GDI+ objects: free them before GDI+ shuts down
+    view_.ReleaseArt();  // the cached covers and fonts are GDI+ objects: free them before GDI+ shuts down
     gdiplus_.reset();
 }
 
@@ -320,10 +321,10 @@ void HomeWindow::StartEngineSync()
         syncAgain_ = true;  // one scan at a time; this one may have started before the new songs were saved
         return;
     }
-    std::wstring command = L"python sync.py";
+    std::wstring command = PythonCommand(L"sync.py");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         if (syncProcess_)
             CloseHandle(syncProcess_);
@@ -346,13 +347,13 @@ void HomeWindow::StartPhoneSync()
     CreatePipe(&phoneOutput_, &childOutput, &inherit, 0);
     SetHandleInformation(phoneInput_, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(phoneOutput_, HANDLE_FLAG_INHERIT, 0);
-    std::wstring command = L"python phone_sync.py";
+    std::wstring command = PythonCommand(L"phone_sync.py");
     STARTUPINFOW startup{sizeof(startup)};
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = childInput;
     startup.hStdOutput = childOutput;
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW, startup, process, TRUE)) {
         CloseHandle(process.hThread);
         phoneProcess_ = process.hProcess;
         phoneText_.clear();
@@ -428,14 +429,13 @@ void HomeWindow::StartStats()
     if (input != INVALID_HANDLE_VALUE && SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0)) {
         const wchar_t* periods[] = {L"week", L"month", L"year", L"all"};
         statsPeriod_ = view_.stats_period();
-        std::wstring command = std::wstring(L"python -B stats.py --period ") + periods[statsPeriod_] + L" --tsv";
+        std::wstring command = PythonCommand(std::wstring(L"-B stats.py --period ") + periods[statsPeriod_] + L" --tsv");
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = input;
         startup.hStdOutput = startup.hStdError = childOutput;
         PROCESS_INFORMATION process{};
-        if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
-                           engine.c_str(), &startup, &process)) {
+        if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW, startup, process, TRUE)) {
             CloseHandle(process.hThread);
             statsProcess_ = process.hProcess;
             statsOutput_ = output;
@@ -478,15 +478,14 @@ void HomeWindow::StartScrobble(const std::wstring& args, const std::string& inpu
         CreatePipe(&parentOutput, &childOutput, &inherit, 0)) {
         SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0);
-        std::wstring command = L"python -B scrobble.py " + args + L" --data-dir \"" + folder + L"\"";
+        std::wstring command = PythonCommand(L"-B scrobble.py " + args + L" --data-dir \"" + folder + L"\"");
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = childInput;
         startup.hStdOutput = childOutput;
         startup.hStdError = errors;
         PROCESS_INFORMATION process{};
-        if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, engine.c_str(), &startup,
-                           &process)) {
+        if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW, startup, process, TRUE)) {
             CloseHandle(process.hThread);
             scrobbleProcess_ = process.hProcess;
             scrobbleOutput_ = parentOutput;
@@ -587,12 +586,12 @@ void HomeWindow::ScrobbleListen(const std::wstring& path, double playedSeconds, 
         folder.pop_back();
     if (engine.empty() || folder.empty())
         return;
-    std::wstring command = L"python -B scrobble.py --listen \"" + path + L"\" --played " + std::to_wstring((long long)playedSeconds) +
-                           L" --at " + std::to_wstring(startedAt) + L" --data-dir \"" + folder + L"\"";
+    std::wstring command = PythonCommand(L"-B scrobble.py --listen \"" + path + L"\" --played " +
+                                         std::to_wstring((long long)playedSeconds) + L" --at " +
+                                         std::to_wstring(startedAt) + L" --data-dir \"" + folder + L"\"");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS,
-                       nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     } else {
@@ -652,8 +651,10 @@ void HomeWindow::MergePhoneSync()
             auto same = std::find_if(lists.begin(), lists.end(),
                                      [&](const PlaylistItem& p) { return p.kind == L"user" && p.name == from.name; });
             int index = (int)(same - lists.begin());
-            if (same == lists.end())
+            if (same == lists.end()) {
                 lists.push_back({from.name, L"user", {}});
+                view_.LibraryChanged();
+            }
             view_.AddTracksToPlaylist(index, from.tracks);
         }
     }
@@ -673,10 +674,10 @@ void HomeWindow::StartDjPrewarm()
             return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
         }).empty())
         return;
-    std::wstring command = L"python dj.py --prewarm";
+    std::wstring command = PythonCommand(L"dj.py --prewarm");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     } else {
@@ -717,11 +718,10 @@ void HomeWindow::ReleaseDjModels()
     std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
     if (engine.empty())
         return;
-    std::wstring command = L"python dj.py --release";
+    std::wstring command = PythonCommand(L"dj.py --release");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS,
-                       nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     } else {
@@ -739,7 +739,7 @@ void HomeWindow::StartVoiceServer()
         return;
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     } else {
@@ -2371,6 +2371,7 @@ void HomeWindow::ImportMediaPaths(const std::vector<std::wstring>& rawPaths, int
 
 void HomeWindow::RefreshImportedTags()
 {
+    view_.RefreshAlbumTags();
     if (view_.page() == View::Page::Album)
         Repaint();
     if (pendingAlbumPlay_.type != Action::None) {
@@ -2416,6 +2417,7 @@ void HomeWindow::RefreshImportedTags()
         }
     }
     if (changed) {
+        view_.LibraryChanged();
         SavePlaylists();
         Repaint();
     }
@@ -2762,6 +2764,8 @@ std::wstring HomeWindow::ResolveNextSongPath(const std::wstring& currentPath) co
     midnight::Playlist* playlist = nullptr;
     int currentIndex = -1;
     if (player_) {
+        if (midnight::PlaylistItemPtr queued = player_->Queue().Item(0))
+            return PlaylistItemPath(queued);
         if (midnight::PlaylistItemPtr item = player_->CurrentItem()) {
             currentIndex = item->Index();
             playlist = item->Owner();
@@ -2847,11 +2851,10 @@ void HomeWindow::StartLyricsFetch(const std::wstring& path)
     std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
     if (engine.empty() || path.empty())
         return;
-    std::wstring command = L"python lyrics.py --song \"" + path + L"\"";
+    std::wstring command = PythonCommand(L"lyrics.py --song \"" + path + L"\"");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS,
-                       nullptr, engine.c_str(), &startup, &process)) {
+    if (LaunchEngineProcess(command, engine, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, startup, process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     }
@@ -3084,7 +3087,7 @@ bool HomeWindow::LaunchDjProcess(const std::wstring& songPath, const std::wstrin
         return false;
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, engine.c_str(), &startup, &process))
+    if (!LaunchEngineProcess(command, engine, CREATE_NO_WINDOW, startup, process))
         return false;
     CloseHandle(process.hThread);
     djProcess_ = process.hProcess;

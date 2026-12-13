@@ -4,7 +4,7 @@ import time
 from collections import Counter, defaultdict
 
 from taste import (ARTIST_CAP_RATIO, HOUR_MOOD_WEIGHT, MOOD_BY_LABEL, MOOD_ARTIST_CAP, MOODS, STRICT_CAP_ARTISTS,
-                   Taste, dedupe_tracks, in_mood, play_weight, song_key, spread_key, track_genres)
+                   Taste, artist_key, dedupe_tracks, in_mood, play_weight, song_key, spread_key, track_genres)
 
 SIZE = 40
 MIN_TRACKS = 5
@@ -123,7 +123,7 @@ def artist_name(track):
 
 
 def _key(name):
-    return name.lower()
+    return artist_key({'artist': name})
 
 
 def _artist_subtitle(tracks, by_id, lead_key=None, preferred=()):
@@ -370,7 +370,7 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
         mixes += 1
         used |= set(tracks)
         lists.append({'name': f'Daily Mix {mixes}', 'kind': 'daily', 'subtitle': subtitle, 'tracks': tracks})
-        taken.update(_key(a) for a, _ in Counter(artist_name(by_id[i]) for i in tracks if artist_name(by_id[i])).most_common(1))
+        taken.update(a for a, _ in Counter(_key(artist_name(by_id[i])) for i in tracks if artist_name(by_id[i])).most_common(1))
 
     if mixes < DAILY_MIXES:
         by_genre = defaultdict(list)
@@ -380,7 +380,7 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
         liked_genres = [
             g for g, v in user_taste.genre.items()
             if v > 0 and len(by_genre[g]) >= MIN_TRACKS
-            and len({artist_name(t) for t in by_genre[g] if artist_name(t)}) >= MIX_MIN_ARTISTS
+            and len({_key(artist_name(t)) for t in by_genre[g] if artist_name(t)}) >= MIX_MIN_ARTISTS
         ]
         for genre in sorted(liked_genres, key=lambda g: -_genre_hour_score(g, by_genre[g], user_taste, hour)):
             if mixes >= DAILY_MIXES:

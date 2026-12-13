@@ -850,3 +850,7 @@ class VoiceServerCallers(unittest.TestCase):
     def test_a_huge_length_is_not_an_endless_read(self):
         self.assertEqual(self.post('/speak', '{"text": "x"}', {'content-type': 'application/json',
                                                                'content-length': '999999999'}), 400)
+
+    def test_keepalive_is_removed(self):
+        self.assertFalse(hasattr(tts, 'keep_local_alive'))
+        self.assertEqual(self.post('/keepalive', '{}', {'content-type': 'application/json'}), 400)

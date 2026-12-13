@@ -19,10 +19,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from datafile import moved, online, read_json, write_json, write_text
+from datafile import file_lock, moved, online, read_json, write_json, write_text
 
 FOLDER = 'lyrics'
 INDEX = 'index.tsv'          # "song path<TAB>lyrics file" per line, read by the plugin
+INDEX_LOCK = 'index.lock'
 FILL_LOCK = 'filling.lock'   # a library fill is running (ignored once older than LOCK_HOURS)
 LOCK_HOURS = 6
 MISSES = 'misses.json'       # songs with no lyrics anywhere: {path: when}, tried again after RETRY_DAYS
@@ -100,9 +101,12 @@ def save(data_dir, path, text):
     name = hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode('utf-8')).hexdigest()[:16] + ext
     file = os.path.join(folder_of(data_dir), name)
     write_text(file, text.strip() + '\n')
-    index = read_index(data_dir)
-    index[os.path.normcase(path)] = (path, file)
-    write_text(os.path.join(folder_of(data_dir), INDEX), ''.join(f'{s}\t{f}\n' for s, f in index.values()))
+    with file_lock(os.path.join(folder_of(data_dir), INDEX_LOCK), wait=10.0) as acquired:
+        if not acquired:
+            raise TimeoutError('lyrics index lock timed out')
+        index = read_index(data_dir)
+        index[os.path.normcase(path)] = (path, file)
+        write_text(os.path.join(folder_of(data_dir), INDEX), ''.join(f'{s}\t{f}\n' for s, f in index.values()))
     return file
 
 

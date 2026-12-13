@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from unittest import mock
@@ -212,6 +213,29 @@ class LyricsTest(unittest.TestCase):
                                         gap=1.0)
         self.assertEqual(found, 2)
         sleep.assert_called_once_with(1.0)
+
+    def test_concurrent_saves_do_not_lose_index_entries(self):
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def worker(prefix):
+            try:
+                barrier.wait()
+                for i in range(50):
+                    lyrics.save(self.dir, rf'C:\Music\{prefix}_{i}.flac', f'words for {prefix} {i}')
+            except BaseException as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=worker, args=('a',)), threading.Thread(target=worker, args=('b',))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        index = lyrics.read_index(self.dir)
+        expected = {os.path.normcase(rf'C:\Music\{p}_{i}.flac') for p in ('a', 'b') for i in range(50)}
+        self.assertEqual(set(index), expected)
 
 
 if __name__ == '__main__':

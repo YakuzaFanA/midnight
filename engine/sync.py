@@ -28,6 +28,49 @@ def sync(store, plays_path, analyze=bpm.estimate_file, roots=()):
     return added, found
 
 
+def _windows_music_folder():
+    """Windows' known Music folder via SHGetKnownFolderPath(FOLDERID_Music), or None."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ('Data1', ctypes.c_uint32),
+            ('Data2', ctypes.c_uint16),
+            ('Data3', ctypes.c_uint16),
+            ('Data4', ctypes.c_ubyte * 8),
+        ]
+
+    # FOLDERID_Music = {4BD8D571-6D19-48D3-BE97-422220080E43}
+    folder_id = _GUID(0x4BD8D571, 0x6D19, 0x48D3, (ctypes.c_ubyte * 8)(0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43))
+    sh_get = ctypes.WinDLL('shell32').SHGetKnownFolderPath
+    sh_get.argtypes = [ctypes.POINTER(_GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    sh_get.restype = ctypes.c_long
+    co_free = ctypes.WinDLL('ole32').CoTaskMemFree
+    co_free.argtypes = [ctypes.c_void_p]
+    co_free.restype = None
+    ptr = ctypes.c_void_p()
+    try:
+        if sh_get(ctypes.byref(folder_id), 0, None, ctypes.byref(ptr)) != 0 or not ptr.value:
+            return None
+        return ctypes.wstring_at(ptr.value) or None
+    finally:
+        if ptr.value:
+            co_free(ptr)
+
+
+def default_music_folder():
+    try:
+        folder = _windows_music_folder()
+        if folder:
+            return folder
+    except OSError:
+        pass
+    return os.path.join(os.path.expanduser('~'), 'Music')
+
+
 def main():
     import export
 
@@ -36,7 +79,7 @@ def main():
     if not os.path.exists(roots_file):
         with open(roots_file, 'w', encoding='utf-8') as f:
             f.write('# One music folder per line. The engine adds every song it finds in them.\n')
-            f.write(os.path.join(os.path.expanduser('~'), 'Music') + '\n')
+            f.write(default_music_folder() + '\n')
     store = Store(os.path.join(folder, 'taste.db'))
     try:
         added, found = sync(store, os.path.join(folder, 'plays.jsonl'), roots=library.read_roots(folder))

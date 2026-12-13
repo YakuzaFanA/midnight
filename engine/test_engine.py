@@ -731,6 +731,91 @@ class BadInput(unittest.TestCase):
         self.assertEqual([p['at'] for p in store.plays()], [1_780_000_000])
         taste.Taste(store, now=1_780_000_100)   # must not raise
 
+    def test_replace_auto_playlists_rolls_back_inside_all_or_nothing(self):
+        store = Store()
+        self.addCleanup(store.close)
+        store.replace_auto_playlists('d1', [{'name': 'Keep', 'kind': 'mood', 'tracks': ['a1']}])
+        with self.assertRaises(RuntimeError):
+            with store.all_or_nothing():
+                store.replace_auto_playlists('d2', [{'name': 'New', 'kind': 'mood', 'tracks': ['b1']}])
+                raise RuntimeError('abort')
+        self.assertEqual([p['name'] for p in store.auto_playlists()], ['Keep'])
+
+
+class Datafile(unittest.TestCase):
+    def test_read_json_kept_handles_missing_damaged_and_locked_files(self):
+        import os
+        from pathlib import Path
+        import tempfile
+        from unittest import mock
+        import datafile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'state.json')
+            damaged = path + '.damaged'
+
+            self.assertEqual(datafile.read_json_kept(path), {})
+            self.assertFalse(os.path.exists(damaged))
+
+            datafile.write_json(path, {'a': 1})
+            self.assertEqual(datafile.read_json_kept(path), {'a': 1})
+            self.assertEqual(datafile.read_json_kept(Path(path)), {'a': 1})
+
+            for payload in (b'{broken', b'\xff\xfe', b'[1, 2]'):
+                with open(path, 'wb') as f:
+                    f.write(payload)
+                self.assertEqual(datafile.read_json_kept(path), {})
+                self.assertFalse(os.path.exists(path))
+            # every damaged copy is kept: the first as .damaged, later ones under numbered names
+            with open(damaged, 'rb') as f:
+                self.assertEqual(f.read(), b'{broken')
+            with open(damaged + '2', 'rb') as f:
+                self.assertEqual(f.read(), b'\xff\xfe')
+            with open(damaged + '3', 'rb') as f:
+                self.assertEqual(f.read(), b'[1, 2]')
+
+            datafile.write_json(path, {'keep': True})
+            real_open = open
+
+            def locked_open(target, *args, **kwargs):
+                if isinstance(target, (str, os.PathLike)) and os.path.abspath(os.fspath(target)) == os.path.abspath(path):
+                    raise PermissionError('locked')
+                return real_open(target, *args, **kwargs)
+
+            with mock.patch('builtins.open', side_effect=locked_open):
+                with self.assertRaises(PermissionError):
+                    datafile.read_json_kept(path)
+                self.assertEqual(datafile.read_json(path), {})
+            self.assertEqual(datafile.read_json_kept(path), {'keep': True})
+
+    def test_write_text_and_write_json_fsync_before_replace(self):
+        import os
+        import tempfile
+        from unittest import mock
+        import datafile
+
+        with tempfile.TemporaryDirectory() as folder:
+            for name, write in (
+                ('a.txt', lambda p: datafile.write_text(p, 'hello')),
+                ('b.json', lambda p: datafile.write_json(p, {'ok': True})),
+            ):
+                events = []
+                real_fsync = os.fsync
+                real_replace = os.replace
+
+                def track_fsync(fd):
+                    events.append('fsync')
+                    return real_fsync(fd)
+
+                def track_replace(src, dst):
+                    events.append('replace')
+                    return real_replace(src, dst)
+
+                with mock.patch('datafile.os.fsync', side_effect=track_fsync), \
+                        mock.patch('datafile.os.replace', side_effect=track_replace):
+                    write(os.path.join(folder, name))
+                self.assertEqual(events, ['fsync', 'replace'], name)
+
 
 if __name__ == '__main__':
     unittest.main()

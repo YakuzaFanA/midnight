@@ -52,6 +52,8 @@ You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](htt
 
 Midnight's own code is under the [MIT license](LICENSE). The parts made by other people (BASS, FFmpeg, Python, Phosphor Icons, Figtree) keep their own licenses, listed in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt). BASS is not in this repo and is free only for non-commercial use.
 
+The download also includes [pykakasi](https://codeberg.org/miurahr/pykakasi), which the DJ uses to say Japanese names. It is under the GPL-3.0-or-later license, so the download as a whole is distributed under the terms of that license (the license text ships with it in `python\site-packages\_licenses`). Midnight's own source files stay MIT.
+
 ## Credits
 
 BASS and BASS WASAPI (un4seen, free for non-commercial use), FFmpeg, Python, Phosphor Icons, and the Figtree font (SIL Open Font License). Full list in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).

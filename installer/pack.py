@@ -36,8 +36,9 @@ def tracked(repo, folder):
 
 
 def shipped(name):
-    """False for the tests, the stress tests and the DJ voice's developer tools: they stay home."""
-    return not (name.startswith(('test_', 'stress_')) or name.endswith(('.wav', '_server.py')) or name in ('voice_lab.py', 'voice_base.py'))
+    """False for the tests, the stress tests and developer tools: they stay home."""
+    return not (name.startswith(('test_', 'stress_')) or name.endswith(('.wav', '_server.py'))
+                or name in ('voice_lab.py', 'voice_base.py', 'evaluate_taste.py'))
 
 
 def inno_compiler():
@@ -52,6 +53,23 @@ def inno_compiler():
 def copy(source, folder):
     os.makedirs(folder, exist_ok=True)
     shutil.copy(os.path.join(REPO, source), folder)
+
+
+# Python packages the engine imports, copied from the deps folder (deps\\site-packages, with their licence files in _licenses).
+# pykakasi is GPL-3.0-or-later: its licence text ships with it and THIRD-PARTY.txt says so.
+SITE_PACKAGES = ('pykakasi', 'jaconv', 'deprecated', 'wrapt', 'anyascii', '_licenses')
+
+
+def add_site_packages(root, deps=None):
+    source = os.path.join(deps or DEPS, 'site-packages')
+    for name in SITE_PACKAGES:
+        if not os.path.isdir(os.path.join(source, name)):
+            sys.exit(f'{name} is missing from {source}: the DJ could not read Japanese names')
+    target = os.path.join(root, 'python', 'site-packages')
+    for name in SITE_PACKAGES:
+        shutil.copytree(os.path.join(source, name), os.path.join(target, name), ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    with open(os.path.join(root, 'python', 'python313._pth'), 'a', encoding='ascii') as f:
+        f.write('site-packages\n')
 
 
 def stage(root):
@@ -74,6 +92,7 @@ def stage(root):
         z.extractall(os.path.join(root, 'python'))
     with open(os.path.join(root, 'python', 'python313._pth'), 'a', encoding='ascii') as f:
         f.write('..\\engine\n')  # the embeddable Python only imports from the places listed here
+    add_site_packages(root)
     with archive(*FFMPEG) as z:
         os.makedirs(os.path.join(root, 'ffmpeg'))
         for item in z.namelist():

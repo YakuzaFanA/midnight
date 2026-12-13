@@ -9,6 +9,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -302,6 +303,33 @@ class ScrobbleTest(unittest.TestCase):
         err = scrobble.submit_playing_now(self.dir, self.sample_track, api_base=_unused_local_url(), timeout=0.3)
         self.assertFalse(err['ok'])
         self.assertEqual(scrobble.load_queue(self.dir), [])
+
+    def test_saving_settings_retries_while_another_program_has_the_file_open(self):
+        real_replace = os.replace
+        attempts = {'n': 0}
+
+        def flaky(src, dst):
+            attempts['n'] += 1
+            if attempts['n'] <= 2:
+                raise PermissionError('antivirus holds the file')
+            return real_replace(src, dst)
+
+        with mock.patch('os.replace', side_effect=flaky), mock.patch('time.sleep'):
+            scrobble.save_settings(self.dir, enabled=True, token=FAKE_TOKEN)
+        self.assertTrue(scrobble.load_settings(self.dir)['enabled'])
+        self.assertEqual(attempts['n'], 3)
+
+    def test_playing_now_is_off_by_default_until_opted_in(self):
+        self.assertFalse(scrobble.DEFAULT_SETTINGS['playing_now'])
+        self.assertFalse(scrobble.load_settings(self.dir)['playing_now'])
+        scrobble.save_settings(self.dir, enabled=True, token=FAKE_TOKEN)
+        res = scrobble.submit_playing_now(self.dir, self.sample_track, api_base=self.lb.base_url)
+        self.assertEqual(res['status'], 'disabled')
+        self.assertEqual(self.lb.requests, [])
+        scrobble.save_settings(self.dir, playing_now=True)
+        sent = scrobble.submit_playing_now(self.dir, self.sample_track, api_base=self.lb.base_url)
+        self.assertTrue(sent['ok'])
+        self.assertEqual(len(self.lb.requests), 1)
 
     def test_401_stops_retrying_and_reports_until_new_token_saved(self):
         self._enable(token='bad-token-12345')
@@ -714,6 +742,108 @@ class ScrobbleTest(unittest.TestCase):
             self.assertNotIn(FAKE_TOKEN, f.read())
         self.assertNotIn(FAKE_TOKEN, text)
         self.assertEqual(self._cli('--disconnect')[0], 0)  # twice is fine
+
+    def test_locked_or_damaged_files_protect_saved_data_while_status_and_listen_never_raise(self):
+        scrobble.save_settings(self.dir, enabled=True, token=FAKE_TOKEN, user='listener')
+        item = {'service': 'listenbrainz', 'listened_at': 1700000100,
+                'track_metadata': {'artist_name': 'Artist', 'track_name': 'Track'}}
+        scrobble._enqueue_item(self.dir, item)
+        settings_path = os.path.join(self.dir, scrobble.SETTINGS_FILE)
+        queue_path = os.path.join(self.dir, scrobble.QUEUE_FILE)
+        real_open = open
+
+        def locked_for(blocked):
+            blocked = os.path.abspath(blocked)
+
+            def fake_open(target, *args, **kwargs):
+                if isinstance(target, (str, os.PathLike)) and os.path.abspath(os.fspath(target)) == blocked:
+                    raise PermissionError('locked')
+                return real_open(target, *args, **kwargs)
+            return fake_open
+
+        with mock.patch('builtins.open', side_effect=locked_for(settings_path)):
+            with self.assertRaises(PermissionError):
+                scrobble.save_settings(self.dir, enabled=False)
+            self.assertFalse(scrobble.enabled(self.dir))
+            self.assertEqual(scrobble.get_status(self.dir)['connected'], False)
+            res = scrobble.submit_listen(self.dir, self.sample_track, 1700000200, api_base=self.lb.base_url, gap=0)
+            self.assertEqual(res['status'], 'disabled')
+        self.assertEqual(scrobble.load_settings(self.dir)['token'], FAKE_TOKEN)
+
+        with mock.patch('builtins.open', side_effect=locked_for(queue_path)):
+            with self.assertRaises(PermissionError):
+                scrobble._enqueue_item(self.dir, {
+                    'service': 'listenbrainz', 'listened_at': 1700000300,
+                    'track_metadata': {'artist_name': 'Artist', 'track_name': 'Second'},
+                })
+            with self.assertRaises(PermissionError):
+                scrobble._pop_items(self.dir, [scrobble._item_key(item)], record_recent=True)
+            self.assertEqual(scrobble.get_status(self.dir)['queued'], 0)
+            self.assertEqual(scrobble.load_queue(self.dir), [])
+        self.assertEqual(len(scrobble.load_queue(self.dir)), 1)
+
+        with open(settings_path, 'w', encoding='utf-8') as f:
+            f.write('{corrupt-settings')
+        scrobble.save_settings(self.dir, enabled=False)
+        with open(settings_path + '.damaged', encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{corrupt-settings')
+
+        with open(queue_path, 'w', encoding='utf-8') as f:
+            f.write('{corrupt-queue')
+        scrobble._enqueue_item(self.dir, item)
+        with open(queue_path + '.damaged', encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{corrupt-queue')
+
+    def test_cli_status_reconfigures_stdout_to_utf8_for_non_latin_names(self):
+        scrobble.save_settings(self.dir, enabled=True, token=FAKE_TOKEN, user='テスト太郎・Café')
+        raw = io.BytesIO()
+        wrapper = io.TextIOWrapper(raw, encoding='cp1252')
+        with contextlib.redirect_stdout(wrapper):
+            code = scrobble.main(['--data-dir', self.dir, '--status'])
+        wrapper.flush()
+        self.assertEqual(code, 0)
+        decoded = raw.getvalue().decode('utf-8')
+        self.assertEqual(json.loads(decoded), scrobble.get_status(self.dir))
+        self.assertEqual(json.loads(decoded)['user'], 'テスト太郎・Café')
+
+    def test_running_flush_touches_lock_so_second_flush_does_not_take_over(self):
+        self._enable()
+        self.lb.submit_handler = lambda req: (503, {'error': 'down'}, {})
+        for i in range(3):
+            scrobble.submit_listen(
+                self.dir, {'artist': 'A', 'title': f'Queued {i}'},
+                1700008000 + i * 100, api_base=self.lb.base_url, gap=0,
+            )
+        self.lb.requests.clear()
+
+        clock = [time.time()]
+        calls = {'n': 0}
+        second_result = {}
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        def handler(req):
+            with self.lb.lock:
+                calls['n'] += 1
+                num = calls['n']
+            if num == 2:
+                # 80 s since flush start (> 60 s stale), but only 40 s since pass 2 touched the lock.
+                clock[0] += 40.0
+                second_result['res'] = scrobble.flush_queue(self.dir, api_base=self.lb.base_url, gap=40.0)
+            return 200, {'status': 'ok'}, {}
+
+        self.lb.submit_handler = handler
+        with mock.patch('time.time', side_effect=lambda: clock[0]), \
+                mock.patch('time.sleep', side_effect=fake_sleep):
+            first = scrobble.flush_queue(self.dir, api_base=self.lb.base_url, gap=40.0)
+
+        self.assertTrue(first['ok'])
+        self.assertEqual(first['sent'], 3)
+        self.assertEqual(second_result['res']['status'], 'busy')
+        self.assertEqual(second_result['res']['sent'], 0)
+        sent_titles = [r['body']['payload'][0]['track_metadata']['track_name'] for r in self.lb.requests]
+        self.assertEqual(sent_titles, ['Queued 0', 'Queued 1', 'Queued 2'])
 
 
 if __name__ == '__main__':

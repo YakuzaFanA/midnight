@@ -56,11 +56,13 @@ def home(store, plays_path, today=None, hour=None, data_dir=None):
     return {'playlists': lists, 'recent': [view(t) for t in recent[:RECENT]], 'moods': list(taste.MOODS)}
 
 
-def mood(store, name):
+def mood(store, name, songs=None, by_id=None):
     if name not in taste.MOODS:
         return None
-    songs = taste.Taste(store)
-    by_id = {t['id']: t for t in songs.tracks}
+    if songs is None:
+        songs = taste.Taste(store)
+    if by_id is None:
+        by_id = {t['id']: t for t in songs.tracks}
     return playlist(name.replace('_', ' ').title() + ' Mix', 'mood', songs.generate(name, MOOD_SIZE), by_id)
 
 
@@ -196,9 +198,12 @@ def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
         liked = set()
     everything = sorted(without_doubles(mine, liked), key=lambda t: ((t.get('artist') or '~').lower(), (t.get('title') or '').lower()))
     lists.append({'name': 'Your songs', 'kind': 'library', 'tracks': [view(t) for t in everything]})
-    for name in data['moods']:
-        picked_mood = mood(store, name)
-        lists.append({'name': picked_mood['name'], 'kind': KINDS_FOR_BROWSE, 'tracks': picked_mood['tracks']})
+    if data['moods']:
+        mood_taste = taste.Taste(store)
+        mood_by_id = {t['id']: t for t in mood_taste.tracks}
+        for name in data['moods']:
+            picked_mood = mood(store, name, songs=mood_taste, by_id=mood_by_id)
+            lists.append({'name': picked_mood['name'], 'kind': KINDS_FOR_BROWSE, 'tracks': picked_mood['tracks']})
     return lists
 
 

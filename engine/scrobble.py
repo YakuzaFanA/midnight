@@ -12,7 +12,6 @@ printed, placed in an API URL or written to the queue file.
     python scrobble.py --status
 """
 import argparse
-import contextlib
 import http.client
 import json
 import logging
@@ -25,7 +24,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from datafile import data_dir as default_data_dir, online, read_json, write_json
+from datafile import (LOCK_STALE_SECONDS, data_dir as default_data_dir, file_lock, online, read_json, read_json_kept,
+                      replace_with_retry, write_json)
 
 SERVICE_LISTENBRAINZ = 'listenbrainz'
 
@@ -47,7 +47,6 @@ MAX_RATE_WAIT = 5.0
 MAX_QUEUE = 500
 MAX_RECENT = 200
 MAX_ERROR_LEN = 200
-LOCK_STALE_SECONDS = 60.0
 LAST_DAY = 32503680000
 LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 
@@ -58,7 +57,7 @@ DEFAULT_SETTINGS = {
     'enabled': False,
     'token': '',
     'user': '',
-    'playing_now': True,
+    'playing_now': False,
     'auth_error': False,
     'last_error': None,
 }
@@ -134,7 +133,7 @@ def _write_private_json(path, data):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp_path, path)
+        replace_with_retry(temp_path, path)
         if os.name != 'nt':
             os.chmod(path, 0o600)
     except BaseException:
@@ -151,43 +150,11 @@ def _write_private_json(path, data):
         raise
 
 
-@contextlib.contextmanager
-def _file_lock(path, wait=2.0, stale=LOCK_STALE_SECONDS):
-    folder = os.path.dirname(path) or '.'
-    os.makedirs(folder, exist_ok=True)
-    deadline = time.monotonic() + max(0.0, wait)
-    acquired = False
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                os.write(fd, str(os.getpid()).encode('ascii'))
-            finally:
-                os.close(fd)
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                if time.time() - os.path.getmtime(path) > stale:
-                    os.unlink(path)
-                    continue
-            except OSError:
-                continue
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.02)
-    try:
-        yield acquired
-    finally:
-        if acquired:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+def _file_lock(path, wait=2.0, stale=None):
+    return file_lock(path, wait=wait, stale=LOCK_STALE_SECONDS if stale is None else stale)
 
 
-def load_settings(data_dir):
-    raw = read_json(os.path.join(data_dir, SETTINGS_FILE))
+def _parse_settings(raw):
     if raw.get('service') is not None and _normalize_service(raw['service'], default=None) is None:
         # Account details and errors can belong to a retired service.
         raw = {key: raw.get(key) for key in ('enabled', 'playing_now')}
@@ -209,6 +176,10 @@ def load_settings(data_dir):
     return settings
 
 
+def load_settings(data_dir):
+    return _parse_settings(read_json(os.path.join(data_dir, SETTINGS_FILE)))
+
+
 def save_settings(
     data_dir,
     *,
@@ -220,7 +191,7 @@ def save_settings(
     auth_error=None,
     last_error=_UNSET,
 ):
-    current = load_settings(data_dir)
+    current = _parse_settings(read_json_kept(os.path.join(data_dir, SETTINGS_FILE)))
     reset_error = False
     if service is not None and _normalize_service(service, default=None) is None:
         raise ValueError(f'unsupported scrobble service: {service}')
@@ -401,8 +372,8 @@ def _trim_per_service(entries, limit, service_of):
     return kept
 
 
-def _read_queue_doc(data_dir):
-    raw = read_json(os.path.join(data_dir, QUEUE_FILE))
+def _read_queue_doc(data_dir, reader=read_json):
+    raw = reader(os.path.join(data_dir, QUEUE_FILE))
     items = []
     seen = set()
     for entry in raw.get('items') if isinstance(raw.get('items'), list) else []:
@@ -465,7 +436,7 @@ def _enqueue_item(data_dir, item):
     with _file_lock(lock_path) as acquired:
         if not acquired:
             raise TimeoutError('scrobble queue lock timed out')
-        doc = _read_queue_doc(data_dir)
+        doc = _read_queue_doc(data_dir, read_json_kept)
         key = tuple(_item_key(clean))
         service_count = sum(1 for entry in doc['items'] if entry['service'] == svc)
         if any(tuple(r) == key for r in doc['recent']):
@@ -487,7 +458,7 @@ def _pop_items(data_dir, item_keys, *, service=None, record_recent):
     with _file_lock(lock_path) as acquired:
         if not acquired:
             raise TimeoutError('scrobble queue lock timed out')
-        doc = _read_queue_doc(data_dir)
+        doc = _read_queue_doc(data_dir, read_json_kept)
         doc['items'] = [entry for entry in doc['items'] if tuple(_item_key(entry)) not in key_set]
         if record_recent:
             existing_recent = {tuple(r) for r in doc['recent']}
@@ -509,7 +480,7 @@ def disconnect(data_dir):
     with _file_lock(os.path.join(data_dir, QUEUE_LOCK)) as acquired:
         if not acquired:
             raise TimeoutError('scrobble queue lock timed out')
-        doc = _read_queue_doc(data_dir)
+        doc = _read_queue_doc(data_dir, read_json_kept)
         doc['items'] = []
         _write_queue_doc(data_dir, doc)
     return get_status(data_dir)
@@ -663,12 +634,23 @@ def submit_playing_now(data_dir, track, *, api_base=None, timeout=TIMEOUT):
     return {'ok': False, 'status': 'error', 'auth_error': False, 'error': msg}
 
 
-def _flush_listenbrainz(data_dir, settings, base, timeout, gap):
+def _touch_lock(path):
+    if not path:
+        return
+    try:
+        now = time.time()
+        os.utime(path, (now, now))
+    except OSError:
+        pass
+
+
+def _flush_listenbrainz(data_dir, settings, base, timeout, gap, lock_path=None):
     token = settings['token']
     sent = 0
     dropped = 0
     last_error = None
     while True:
+        _touch_lock(lock_path)
         if not online(data_dir):
             return {
                 'ok': False, 'status': 'offline', 'sent': sent,
@@ -689,6 +671,7 @@ def _flush_listenbrainz(data_dir, settings, base, timeout, gap):
         wire_item = {'listened_at': item['listened_at'], 'track_metadata': item['track_metadata']}
         body = {'listen_type': 'single', 'payload': [wire_item]}
         code, _data, rate, err = _request_json('POST', base + SUBMIT_PATH, token, body=body, timeout=timeout)
+        _touch_lock(lock_path)
         if code == 200:
             remaining_count = _pop_item(data_dir, item_key, service=SERVICE_LISTENBRAINZ, record_recent=True)
             sent += 1
@@ -772,7 +755,7 @@ def flush_queue(data_dir, *, api_base=None, timeout=TIMEOUT, gap=RATE_GAP):
                 'queued': len(load_queue(data_dir, service=service)),
                 'auth_error': False, 'error': None,
             }
-        return _flush_listenbrainz(data_dir, settings, base, timeout, gap)
+        return _flush_listenbrainz(data_dir, settings, base, timeout, gap, lock_path=flush_lock)
 
 
 def submit_listen(data_dir, track, listened_at=None, *, played=None, skipped=False,
@@ -881,6 +864,10 @@ def _parse_cli(argv):
 
 
 def main(argv=None, *, api_base=None, timeout=TIMEOUT, gap=RATE_GAP):
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8')
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         print(__doc__)

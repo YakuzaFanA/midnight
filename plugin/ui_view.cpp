@@ -1,6 +1,7 @@
 #include "ui_text.h"
 #include "ui_view.h"
 #include "album_names.h"
+#include "launch.h"
 
 #include <algorithm>
 using std::max;
@@ -147,8 +148,6 @@ struct ArtCache {
     // Covers already scaled to the size they are drawn at, keyed by "path|use|width|height": scaling a full-size cover
     // with the high-quality filter on every hover or scroll step made the whole interface lag.
     std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> scaled;
-    // Soft shadows drawn once per size: the stacked rings cost about a third of every paint.
-    std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> shadows;
     // Composed browse tiles keyed by list, cover sources, and size so hover and scroll only blit.
     std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> browseTiles;
     std::unique_ptr<Gdiplus::Bitmap> djBg;
@@ -377,23 +376,6 @@ bool SkipJsonValue(const std::string& s, size_t& i)
     return i > start;
 }
 
-Rgb FromHsl(double hue, double saturation, double lightness)
-{
-    double c = (1 - std::fabs(2 * lightness - 1)) * saturation;
-    double x = c * (1 - std::fabs(std::fmod(hue / 60.0, 2.0) - 1));
-    double m = lightness - c / 2, r = 0, g = 0, b = 0;
-    int sector = (int)(hue / 60.0) % 6;
-    switch (sector) {
-    case 0: r = c; g = x; break;
-    case 1: r = x; g = c; break;
-    case 2: g = c; b = x; break;
-    case 3: g = x; b = c; break;
-    case 4: r = x; b = c; break;
-    default: r = c; b = x; break;
-    }
-    return {(int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255)};
-}
-
 double HueOf(const std::wstring& text)
 {
     unsigned n = 0;
@@ -456,11 +438,6 @@ bool EqualsIgnoreCase(const std::wstring& a, const std::wstring& b)
 std::wstring FirstGenre(const std::wstring& genre)
 {
     return genre.substr(0, genre.find(L';'));
-}
-
-std::wstring Pretty(const std::wstring& text)
-{
-    return text;
 }
 
 std::wstring DefaultUserName()
@@ -1495,7 +1472,7 @@ std::wstring BuildDjCommand(const std::wstring& songPath, const std::wstring& pr
 {
     if (songPath.empty())
         return {};
-    std::wstring cmd = L"python dj.py ";
+    std::wstring cmd = PythonCommand(L"dj.py ");
     AppendQuotedArg(cmd, songPath);
     if (!prevPath.empty()) {
         cmd += L" --prev ";
@@ -1656,8 +1633,7 @@ void View::SetLibrary(Library next)
                 break;
             }
     library = std::move(next);
-    ++library_version_;
-    smart_version_ = 0;
+    LibraryChanged();
     CloseMenu();
     MoveLists(moved);
     if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled) {
@@ -1667,6 +1643,19 @@ void View::SetLibrary(Library next)
         else
             ClearSmartPicks();
     }
+}
+
+void View::LibraryChanged()
+{
+    ++library_version_;
+    album_tags_.clear();
+    library_entries_valid_ = false;
+}
+
+void View::RefreshAlbumTags()
+{
+    if (album_playlist_.list.albumTagsPending)
+        album_playlist_.version = 0;
 }
 
 void View::SetPlayingListIndex(int listIndex)
@@ -1753,7 +1742,7 @@ void View::DeletePlaylist(int listIndex)
     for (int i = 0; i < (int)moved.size(); ++i)
         moved[i] = i == listIndex ? -1 : i - (i > listIndex);
     library.lists.erase(library.lists.begin() + listIndex);
-    ++library_version_;
+    LibraryChanged();
     MoveLists(moved);
 }
 
@@ -1803,25 +1792,32 @@ std::vector<QueueItem> View::PlaylistDisplayTracks(int listIndex) const
     std::vector<QueueItem> out;
     bool useSmart = (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && listIndex >= 0 &&
                      listIndex < (int)library.lists.size() && pl->kind != L"dj");
-    std::vector<TrackItem> picks;
+    const std::vector<TrackItem>* picks = nullptr;
     if (useSmart) {
-        if (smart_list_index_ == listIndex && smart_version_ == library_version_)
-            picks = smart_picks_;
-        else
-            picks = ComputeSmartShufflePicks(library, likes_, *pl,
-                                             std::max(3, std::min(30, (int)(pl->tracks.size() / 3 + 2))));
+        if (smart_list_index_ == listIndex && smart_version_ == library_version_) {
+            picks = &smart_picks_;
+        } else {
+            if (smart_preview_list_ != listIndex || smart_preview_version_ != library_version_) {
+                smart_preview_picks_ = ComputeSmartShufflePicks(
+                    library, likes_, *pl, std::max(3, std::min(30, (int)(pl->tracks.size() / 3 + 2))));
+                smart_preview_list_ = listIndex;
+                smart_preview_version_ = library_version_;
+                ++playlist_builds_.smartPreview;
+            }
+            picks = &smart_preview_picks_;
+        }
     }
-    out.reserve(pl->tracks.size() + picks.size());
+    out.reserve(pl->tracks.size() + (picks ? picks->size() : 0));
     size_t pickIdx = 0;
     const size_t kEvery = 3;
     for (size_t i = 0; i < pl->tracks.size(); ++i) {
         out.push_back({pl->tracks[i], false});
-        if (useSmart && pickIdx < picks.size() && ((i + 1) % kEvery == 0))
-            out.push_back({picks[pickIdx++], true});
+        if (picks && pickIdx < picks->size() && ((i + 1) % kEvery == 0))
+            out.push_back({(*picks)[pickIdx++], true});
     }
-    if (useSmart && pl->tracks.size() < kEvery) {
-        while (pickIdx < picks.size() && pickIdx < 3)
-            out.push_back({picks[pickIdx++], true});
+    if (picks && pl->tracks.size() < kEvery) {
+        while (pickIdx < picks->size() && pickIdx < 3)
+            out.push_back({(*picks)[pickIdx++], true});
     }
     return out;
 }
@@ -1852,7 +1848,7 @@ void View::SetLikes(std::vector<std::wstring> likes)
         if (!path.empty() && FindLikeIndex(path) < 0)
             likes_.push_back(std::move(path));
     }
-    smart_version_ = 0;
+    LibraryChanged();
     if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ >= 0 &&
         smart_list_index_ < (int)library.lists.size()) {
         RefreshSmartPicks(smart_list_index_);
@@ -1877,7 +1873,7 @@ void View::ToggleLikePath(const std::wstring& path, int list, int track, Action*
         }
         *action = {Action::UnlikeTrack, list, track, -1, path};
     }
-    smart_version_ = 0;
+    LibraryChanged();
     if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ >= 0 &&
         smart_list_index_ < (int)library.lists.size()) {
         RefreshSmartPicks(smart_list_index_);
@@ -1984,8 +1980,11 @@ void ForEachLibraryTrack(const Library& lib, Fn&& fn)
 
 }  // namespace
 
-PlaylistItem View::BuildLikedPlaylist() const
+const PlaylistItem& View::LikedPlaylist() const
 {
+    if (liked_playlist_.version == library_version_)
+        return liked_playlist_.list;
+    ++playlist_builds_.liked;
     PlaylistItem out{L"Liked Songs", L"liked", {}};
     int libIdx = LibraryListIndex();
     auto findTrack = [&](const std::wstring& path, TrackItem& found) -> bool {
@@ -2024,14 +2023,16 @@ PlaylistItem View::BuildLikedPlaylist() const
         }
         out.tracks.push_back(std::move(tr));
     }
-    return out;
+    liked_playlist_.version = library_version_;
+    liked_playlist_.list = std::move(out);
+    return liked_playlist_.list;
 }
 
 void View::SetArtistMerges(std::map<std::wstring, std::wstring> merges)
 {
     if (artist_merges_ != merges) {
         artist_merges_ = std::move(merges);
-        library_entries_valid_ = false;
+        LibraryChanged();
     }
 }
 
@@ -2042,8 +2043,11 @@ std::wstring View::ArtistKey(const std::wstring& artist) const
     return merge == artist_merges_.end() ? key : merge->second;
 }
 
-PlaylistItem View::BuildArtistPlaylist(const std::wstring& artist) const
+const PlaylistItem& View::ArtistPlaylist(const std::wstring& artist, CachedPlaylist& cache) const
 {
+    if (cache.version == library_version_ && cache.artist == artist)
+        return cache.list;
+    ++playlist_builds_.artist;
     const std::wstring key = ArtistKey(artist);
     PlaylistItem out{TrimWideWs(artist), L"artist", {}, L"Artist", L""};
     ForEachLibraryTrack(library, [&](const TrackItem& tr) {
@@ -2056,14 +2060,21 @@ PlaylistItem View::BuildArtistPlaylist(const std::wstring& artist) const
             out.cover = tr.art;
         out.tracks.push_back(tr);
     });
-    return out;
+    cache.artist = artist;
+    cache.version = library_version_;
+    cache.list = std::move(out);
+    return cache.list;
 }
 
-PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstring& artist) const
+const PlaylistItem& View::AlbumPlaylist() const
 {
-    std::wstring trimmedAlbum = TrimWideWs(album);
+    if (album_playlist_.version == library_version_ && album_playlist_name_ == current_album_ &&
+        album_playlist_.artist == current_artist_)
+        return album_playlist_.list;
+    ++playlist_builds_.album;
+    std::wstring trimmedAlbum = TrimWideWs(current_album_);
     const std::wstring key = AlbumKey(trimmedAlbum);
-    std::wstring trimmedArtist = TrimWideWs(artist);
+    std::wstring trimmedArtist = TrimWideWs(current_artist_);
     const std::wstring artistKey = ArtistKey(trimmedArtist);
     PlaylistItem out{trimmedAlbum, L"album", {}, trimmedArtist.empty() ? L"Album" : trimmedArtist, L""};
     std::wstring firstArtist, firstArtistKey;
@@ -2096,8 +2107,15 @@ PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstr
         out.subtitle = mixedArtists ? L"Various artists" : firstArtist;
     if (readAlbumTags) {
         for (TrackItem& track : out.tracks) {
-            if (!readAlbumTags(track))
+            auto tags = album_tags_.find(track.path);
+            if (tags != album_tags_.end()) {
+                track.trackNumber = tags->second.first;
+                track.discNumber = tags->second.second;
+            } else if (readAlbumTags(track)) {
+                album_tags_.emplace(track.path, std::make_pair(track.trackNumber, track.discNumber));
+            } else {
                 out.albumTagsPending = true;
+            }
         }
     }
     if (!out.albumTagsPending) {
@@ -2116,7 +2134,11 @@ PlaylistItem View::BuildAlbumPlaylist(const std::wstring& album, const std::wstr
                    std::make_pair(std::max(1u, b.discNumber), b.trackNumber);
         });
     }
-    return out;
+    album_playlist_name_ = current_album_;
+    album_playlist_.artist = current_artist_;
+    album_playlist_.version = library_version_;
+    album_playlist_.list = std::move(out);
+    return album_playlist_.list;
 }
 
 std::vector<View::AlbumEntry> View::CollectAlbums(
@@ -2422,15 +2444,15 @@ const PlaylistItem* View::ResolvePlaylist(int listIndex, PlaylistItem* scratch) 
     if (listIndex >= 0 && listIndex < (int)library.lists.size())
         return &library.lists[listIndex];
     if (listIndex == kLikedList && scratch) {
-        *scratch = BuildLikedPlaylist();
+        *scratch = LikedPlaylist();
         return scratch;
     }
     if (listIndex == kAlbumList && scratch) {
-        *scratch = BuildAlbumPlaylist(current_album_, current_artist_);
+        *scratch = AlbumPlaylist();
         return scratch;
     }
     if (listIndex == kArtistList && scratch) {
-        *scratch = BuildArtistPlaylist(current_artist_);
+        *scratch = ArtistPlaylist(current_artist_, artist_playlist_);
         return scratch;
     }
     return nullptr;
@@ -3853,14 +3875,6 @@ void View::ClearSleepTimer()
     CloseSleepMenu();
 }
 
-void View::SetQueueOpen(bool open)
-{
-    if (open)
-        OpenRightPanel(RightPanel::Queue);
-    else if (queue_open())
-        CloseRightPanel();
-}
-
 void View::SetQueue(const std::wstring& listName, std::vector<QueueItem> nextInQueue, std::vector<QueueItem> nextFromList)
 {
     queue_list_name_ = listName;
@@ -3999,6 +4013,7 @@ bool View::CommitRename(Action* action)
     if (!trimmed.empty() && idx < (int)library.lists.size() && library.lists[idx].kind == L"user" &&
         library.lists[idx].name != trimmed && !taken) {
         library.lists[idx].name = trimmed;
+        LibraryChanged();
         ClearBrowseTileCache();
         if (action)
             *action = {Action::RenamePlaylist, idx, -1, -1, trimmed};
@@ -4019,6 +4034,7 @@ void View::SetPlaylistCover(int listIndex, const std::wstring& coverPath)
     InvalidateArt(library.lists[listIndex].cover);
     InvalidateArt(coverPath);
     library.lists[listIndex].cover = coverPath;
+    LibraryChanged();
     ClearBrowseTileCache();
 }
 
@@ -4104,6 +4120,7 @@ int View::EnsureLibraryList()
     for (int i = 0; i < (int)moved.size(); ++i)
         moved[i] = i + (i >= insertIdx);
     library.lists.insert(it, PlaylistItem{L"Your songs", L"library", {}, L"Library"});
+    LibraryChanged();
     MoveLists(moved);
     return insertIdx;
 }
@@ -4124,7 +4141,7 @@ int View::AddTracksToPlaylist(int listIndex, const std::vector<TrackItem>& track
         }
     }
     if (added > 0) {
-        ++library_version_;
+        LibraryChanged();
         if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ == listIndex)
             RefreshSmartPicks(listIndex);
     }
@@ -4172,6 +4189,7 @@ std::wstring View::NextUserPlaylistName() const
 int View::CreateUserPlaylist()
 {
     library.lists.push_back({NextUserPlaylistName(), L"user", {}});
+    LibraryChanged();
     int index = (int)library.lists.size() - 1;
     active_user_list_ = index;
     return index;
@@ -4451,7 +4469,7 @@ bool View::MouseUp(int x, int y, Action* action)
             selected_track_ = to;
             selected_path_ = trs[to].path;
             ClearBrowseTileCache();
-            ++library_version_;
+            LibraryChanged();
             if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ == listIdx)
                 RefreshSmartPicks(listIdx);
             *action = {Action::ReorderTrack, listIdx, from, to, selected_path_};
@@ -4533,7 +4551,7 @@ bool View::Click(int x, int y, Action* action)
                 if (item.cmd == MenuCmd::AddToPlaylist) {
                     if (!HasTrack(item.list, menu_.item.path)) {
                         library.lists[item.list].tracks.push_back(menu_.item);
-                        ++library_version_;
+                        LibraryChanged();
                         *action = {Action::AddTrack, item.list, menu_.track, menu_.list, menu_.item.path};
                     }
                     CloseMenu();
@@ -4542,7 +4560,7 @@ bool View::Click(int x, int y, Action* action)
                 if (item.cmd == MenuCmd::NewPlaylistWithTrack) {
                     int created = CreateUserPlaylist();
                     library.lists[created].tracks.push_back(menu_.item);
-                    ++library_version_;
+                    LibraryChanged();
                     *action = {Action::AddTrack, created, menu_.track, menu_.list, menu_.item.path};
                     CloseMenu();
                     return true;
@@ -4592,7 +4610,7 @@ bool View::Click(int x, int y, Action* action)
                         trackIdx >= 0 && trackIdx < (int)library.lists[listIdx].tracks.size()) {
                         library.lists[listIdx].tracks.erase(library.lists[listIdx].tracks.begin() + trackIdx);
                         ClearBrowseTileCache();
-                        ++library_version_;
+                        LibraryChanged();
                         if (selected_list_ == listIdx) {
                             if (selected_track_ == trackIdx)
                                 ClearSelection();
@@ -4919,7 +4937,7 @@ bool View::Click(int x, int y, Action* action)
                 if (!HasTrack(dest, src.path)) {
                     library.lists[dest].tracks.push_back(src);
                     ClearBrowseTileCache();
-                    ++library_version_;
+                    LibraryChanged();
                     if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ == dest)
                         RefreshSmartPicks(dest);
                     *action = {Action::AddTrack, dest, srcTrack, srcList, src.path};
@@ -4935,7 +4953,7 @@ bool View::Click(int x, int y, Action* action)
                 trackIdx >= 0 && trackIdx < (int)library.lists[listIdx].tracks.size()) {
                 library.lists[listIdx].tracks.erase(library.lists[listIdx].tracks.begin() + trackIdx);
                 ClearBrowseTileCache();
-                ++library_version_;
+                LibraryChanged();
                 if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ == listIdx)
                     RefreshSmartPicks(listIdx);
                 if (selected_list_ == listIdx) {
@@ -5008,18 +5026,9 @@ bool View::Click(int x, int y, Action* action)
             }
             *action = {Action::ToggleDj, -1, -1, -1};
             break;
-        case Nav::OpenSettings:
-            Go(Page::Settings, -1);
-            *action = {Action::OpenSettings};
-            break;
         case Nav::OpenPhoneSync:
             Go(Page::PhoneSync, -1);
             *action = {Action::StartPhoneSync};
-            break;
-        case Nav::OpenStats:
-            Go(Page::Stats, -1);
-            stats = {};
-            *action = {Action::LoadStats};
             break;
         case Nav::SelectStatsPeriod:
             if (stats_period_ != hit.action.list || stats.step == ListeningStats::Failed) {
@@ -5250,10 +5259,6 @@ bool View::Click(int x, int y, Action* action)
         case Nav::ChoosePlaylistCover:
             *action = {Action::ChoosePlaylistCover, hit.action.list, -1, -1};
             return true;
-        case Nav::RemovePlaylistCover:
-            SetPlaylistCover(hit.action.list, L"");
-            *action = {Action::RemovePlaylistCover, hit.action.list, -1, -1};
-            return true;
         case Nav::ToggleLibraryCollapse:
             library_collapsed_ = !library_collapsed_;
             sidebar_scroll_ = 0;
@@ -5295,7 +5300,7 @@ bool View::Click(int x, int y, Action* action)
                         continue;
                     library.lists[dest].tracks.push_back(tr);
                     ClearBrowseTileCache();
-                    ++library_version_;
+                    LibraryChanged();
                     if (now_.shuffleMode == ShuffleMode::Smart && !dj_.enabled && smart_list_index_ == dest)
                         RefreshSmartPicks(dest);
                     *action = {Action::AddTrack, dest, -1, -1, tr.path};
@@ -5578,27 +5583,6 @@ bool View::KeyDown(WORD key, Action* action)
     return false;
 }
 
-std::wstring HomeGreeting(int hour, int weekday, int yearDay)
-{
-    hour = ((hour % 24) + 24) % 24;
-    weekday = ((weekday % 7) + 7) % 7;
-    if (weekday == 5 && hour >= 17)
-        return L"Happy Friday";
-    if (weekday == 6 && hour >= 5 && hour < 12)
-        return L"Saturday morning";
-    if (weekday == 0 && hour >= 5 && hour < 12)
-        return L"Slow Sunday";
-    static const std::vector<std::wstring> lateNight = {L"Late night", L"Still up?", L"Night owl hours", L"Good night"};
-    static const std::vector<std::wstring> morning = {L"Good morning", L"Morning", L"Easy morning", L"Rise and shine"};
-    static const std::vector<std::wstring> afternoon = {L"Good afternoon", L"Afternoon", L"Afternoon break"};
-    static const std::vector<std::wstring> evening = {L"Good evening", L"Evening", L"Winding down", L"Tonight"};
-    const std::vector<std::wstring>& pool = hour < 5 || hour >= 23 ? lateNight
-                                            : hour < 12             ? morning
-                                            : hour < 18             ? afternoon
-                                                                    : evening;
-    return pool[(size_t)(((yearDay % 366) + 366) % 366) % pool.size()];
-}
-
 std::wstring HomeRowTitle(int day)
 {
     static const wchar_t* const kTitles[10] = {
@@ -5636,14 +5620,6 @@ int LocalDayNow()
 }
 
 }  // namespace
-
-int View::Greeting() const
-{
-    time_t now = time(nullptr);
-    tm local;
-    localtime_s(&local, &now);
-    return local.tm_hour;
-}
 
 // Figtree sits in fonts\ next to the exe; Segoe UI is the fallback if the files are missing.
 const FontFamily& AppFont()
@@ -5761,40 +5737,6 @@ struct Painter {
     float CaretOffset(const std::wstring& text, float size, bool bold)
     {
         return text.empty() ? 0.0f : Measure(text, size, bold, true) - (size < 20.0f ? size / 6.0f : 0.0f) + 1.0f;
-    }
-
-    // Soft drop shadow: stacked translucent shapes that fade outwards.
-    void Shadow(RectF r, float radius, int spread, int alpha, float dy)
-    {
-        if (!v.art_)
-            v.art_ = std::make_shared<ArtCache>();
-        int w = (int)std::ceil(r.Width), h = (int)std::ceil(r.Height), pad = spread + 2;
-        if (w <= 0 || h <= 0 || w > 8000 || h > 8000)
-            return;
-        int bw = w + 2 * pad, bh = h + 2 * pad + (int)std::ceil(dy);
-        std::wstring key = std::to_wstring(w) + L"x" + std::to_wstring(h) + L"|" + std::to_wstring((int)(radius * 4)) + L"|" +
-                           std::to_wstring(spread) + L"|" + std::to_wstring(alpha) + L"|" + std::to_wstring((int)(dy * 4));
-        auto found = v.art_->shadows.find(key);
-        if (found == v.art_->shadows.end()) {
-            if (v.art_->shadows.size() > 2000)
-                v.art_->shadows.clear();
-            auto bitmap = std::make_unique<Bitmap>(bw, bh, PixelFormat32bppPARGB);
-            if (bitmap->GetLastStatus() != Ok)
-                return;
-            Graphics sg(bitmap.get());
-            sg.SetSmoothingMode(SmoothingModeAntiAlias);
-            RectF local((REAL)pad, (REAL)pad, (REAL)w, (REAL)h);
-            for (int i = spread; i > 0; i -= 2) {
-                RectF s(local.X - i, local.Y - i + dy, local.Width + 2.0f * i, local.Height + 2.0f * i);
-                int a = (int)(alpha * (1.0 - i / (double)(spread + 1)) / (spread / 2 + 1));
-                GraphicsPath path;
-                RoundPath(path, s, radius + i);
-                SolidBrush brush(Color(std::max(1, a), 2, 5, 12));
-                sg.FillPath(&brush, &path);
-            }
-            found = v.art_->shadows.emplace(key, std::move(bitmap)).first;
-        }
-        Blit(found->second.get(), (int)std::lround(r.X) - pad, (int)std::lround(r.Y) - pad);
     }
 
     // Soft glossy duotone from the cover family, one broad sheen from the top-left, a lit edge. No pattern, no letters.
@@ -6333,21 +6275,18 @@ struct Painter {
         const int sw = r.right - r.left;
         int ry = r.top + 12;
         RECT closeRc = Rc((float)r.right - 44.0f, (float)ry, 32.0f, 32.0f);
-        v.side_close_rect_ = closeRc;
         if (Hover(closeRc))
             Fill(F(closeRc), Mix(t.surface2, t.text, 0.08), 8.0f);
         CloseIcon((closeRc.left + closeRc.right) * 0.5f, (closeRc.top + closeRc.bottom) * 0.5f, 5.0f,
                   Hover(closeRc) ? t.text : t.subtext);
         AddHit(closeRc, true, View::Nav::CloseSideView, {}, false);
 
-        PlaylistItem liked;
         const PlaylistItem* list = nullptr;
         std::wstring title = L"Search";
         std::vector<std::pair<int, int>> refs;
         if (v.side_view_ == View::SideView::List) {
             if (v.side_list_ == View::kLikedList) {
-                liked = v.BuildLikedPlaylist();
-                list = &liked;
+                list = &v.LikedPlaylist();
             } else if (v.side_list_ >= 0 && v.side_list_ < (int)v.library.lists.size()) {
                 list = &v.library.lists[v.side_list_];
             }
@@ -6449,7 +6388,6 @@ struct Painter {
 
         if (collapsed) {
             RECT colRc = Rc((float)r.left + (sw - 36.0f) * 0.5f, (float)r.top + 12.0f, 36.0f, 36.0f);
-            v.library_collapse_rect_ = colRc;
             if (Hover(colRc))
                 Fill(F(colRc), Mix(t.surface2, t.text, 0.08), 8.0f);
             LibraryCollapseIcon((colRc.left + colRc.right) * 0.5f, (colRc.top + colRc.bottom) * 0.5f,
@@ -6541,7 +6479,6 @@ struct Painter {
         // Expanded "Your Library" panel
         int ry = r.top + 12;
         RECT colRc = Rc((float)r.left + 12.0f, (float)ry, 32.0f, 32.0f);
-        v.library_collapse_rect_ = colRc;
         if (Hover(colRc))
             Fill(F(colRc), Mix(t.surface2, t.text, 0.08), 8.0f);
         LibraryCollapseIcon((colRc.left + colRc.right) * 0.5f, (colRc.top + colRc.bottom) * 0.5f,
@@ -7765,20 +7702,17 @@ struct Painter {
 
     void LikedPage()
     {
-        PlaylistItem liked = v.BuildLikedPlaylist();
-        DrawPlaylist(liked, View::kLikedList);
+        DrawPlaylist(v.LikedPlaylist(), View::kLikedList);
     }
 
     void AlbumPage()
     {
-        PlaylistItem album = v.BuildAlbumPlaylist(v.current_album_, v.current_artist_);
-        DrawPlaylist(album, View::kAlbumList);
+        DrawPlaylist(v.AlbumPlaylist(), View::kAlbumList);
     }
 
     void ArtistPage()
     {
-        PlaylistItem artist = v.BuildArtistPlaylist(v.current_artist_);
-        DrawPlaylist(artist, View::kArtistList);
+        DrawPlaylist(v.ArtistPlaylist(v.current_artist_, v.artist_playlist_), View::kArtistList);
     }
 
     RECT ActionPill(const wchar_t* label, float bx, float by, float bw, float bh, View::Nav nav, Action action,
@@ -8941,14 +8875,13 @@ struct Painter {
                    canSeek && PtInRect(&kMiniSeek, mouse), canSeek);
     }
 
-    RECT RightPanelHeader(RECT panel, const std::wstring& title, RECT& outCloseRect, int closeOffset = 0)
+    RECT RightPanelHeader(RECT panel, const std::wstring& title, int closeOffset = 0)
     {
         int pw = panel.right - panel.left;
         Text(title, 15.5f, true, t.text,
              RectF((REAL)panel.left + 16.0f, (REAL)panel.top + 8.0f, std::max(40.0f, (REAL)pw - 64.0f - closeOffset), 36.0f),
              StringAlignmentNear, StringAlignmentCenter);
         RECT closeRc{panel.right - 40 - closeOffset, panel.top + 12, panel.right - 12 - closeOffset, panel.top + 40};
-        outCloseRect = closeRc;
         bool hover = Hover(closeRc);
         if (hover)
             Fill(F(closeRc), Mix(t.surface2, t.text, 0.10), 14.0f);
@@ -8974,7 +8907,7 @@ struct Painter {
         g.SetClip(&panelClip, CombineModeIntersect);
 
         std::wstring headerTitle = !v.queue_list_name_.empty() ? v.queue_list_name_ : L"Now Playing";
-        RightPanelHeader(panel, headerTitle, v.now_view_close_rect_, 32);
+        v.now_view_close_rect_ = RightPanelHeader(panel, headerTitle, 32);
 
         RECT bodyArea{panel.left, panel.top + kRightPanelHeaderH, panel.right, std::max(panel.top + kRightPanelHeaderH, panel.bottom - 8)};
         v.now_view_view_height_ = std::max(0, (int)(bodyArea.bottom - bodyArea.top));
@@ -9066,7 +8999,7 @@ struct Painter {
                  RectF(aboutF.X + 14.0f, aboutF.Y + 12.0f, innerW - 28.0f, 18.0f));
             Text(v.now_.artist, 16.0f, true, t.text,
                  RectF(aboutF.X + 14.0f, aboutF.Y + 34.0f, innerW - 28.0f, 22.0f));
-            size_t artistTracks = v.BuildArtistPlaylist(v.now_.artist).tracks.size();
+            size_t artistTracks = v.ArtistPlaylist(v.now_.artist, v.now_artist_playlist_).tracks.size();
             std::wstring countLine = (artistTracks == 1)
                                          ? L"1 song in your library"
                                          : std::to_wstring(artistTracks) + L" songs in your library";
@@ -9383,7 +9316,7 @@ struct Painter {
         GraphicsState state = g.Save();
         g.SetClip(&clipPath, CombineModeIntersect);
 
-        RightPanelHeader(panel, L"Connect", v.connect_close_rect_);
+        v.connect_close_rect_ = RightPanelHeader(panel, L"Connect");
 
         float x = (float)panel.left + 12.0f;
         float innerW = std::max(60.0f, (float)(panel.right - panel.left) - 24.0f);
@@ -9501,10 +9434,9 @@ struct Painter {
         g.SetClip(&panelClip, CombineModeIntersect);
 
         int pw = panel.right - panel.left;
-        RightPanelHeader(panel, L"Queue", v.queue_close_rect_);
+        RightPanelHeader(panel, L"Queue");
 
         RECT listArea{panel.left, panel.top + kRightPanelHeaderH, panel.right, panel.bottom};
-        v.queue_list_rect_ = listArea;
         v.queue_view_height_ = std::max(0, (int)(listArea.bottom - listArea.top));
         GraphicsState lState = g.Save();
         g.SetClip(F(listArea), CombineModeIntersect);
@@ -9539,9 +9471,10 @@ struct Painter {
         }
 
         auto drawQueueSection = [&](const std::vector<QueueItem>& items, int section,
-                                    std::vector<RECT>& outRowRects, std::vector<RECT>& outRemRects) {
+                                    std::vector<RECT>& outRowRects) {
             outRowRects.assign(items.size(), RECT{});
-            outRemRects.assign(items.size(), RECT{});
+            if (section == 0)
+                v.queue_next_remove_rects_.assign(items.size(), RECT{});
             for (int idx = 0; idx < (int)items.size(); ++idx) {
                 int rowTop = qy;
                 qy += kQueueRowH;
@@ -9600,7 +9533,8 @@ struct Painter {
                 RECT xRc{rx + rw - 30, rowTop + (kQueueRowH - 24) / 2, rx + rw - 6, rowTop + (kQueueRowH - 24) / 2 + 24};
                 RECT xClipped{};
                 if (IntersectRect(&xClipped, &xRc, &listArea)) {
-                    outRemRects[idx] = xClipped;
+                    if (section == 0)
+                        v.queue_next_remove_rects_[idx] = xClipped;
                     bool xHover = Hover(xClipped);
                     if (xHover)
                         Fill(F(xRc), Mix(t.surface2, t.text, 0.12), 5.0f);
@@ -9637,7 +9571,7 @@ struct Painter {
                      StringAlignmentNear, StringAlignmentCenter);
                 qy += 34;
             } else {
-                drawQueueSection(v.queue_next_, 0, v.queue_next_rects_, v.queue_next_remove_rects_);
+                drawQueueSection(v.queue_next_, 0, v.queue_next_rects_);
                 qy += 10;
             }
         }
@@ -9647,10 +9581,9 @@ struct Painter {
             Text(upTitle, 13.0f, true, t.subtext, RectF((REAL)rx + 4.0f, (REAL)qy, (REAL)(rw - 8), (REAL)kQueueSectionH),
                  StringAlignmentNear, StringAlignmentCenter);
             qy += kQueueSectionH;
-            drawQueueSection(v.queue_upcoming_, 1, v.queue_upcoming_rects_, v.queue_upcoming_remove_rects_);
+            drawQueueSection(v.queue_upcoming_, 1, v.queue_upcoming_rects_);
         } else {
             v.queue_upcoming_rects_.clear();
-            v.queue_upcoming_remove_rects_.clear();
         }
 
         v.queue_content_height_ = std::max(0, qy - startY + 12);
@@ -9943,7 +9876,6 @@ void View::Paint(HDC dc, int width, int height)
     queue_next_rects_.clear();
     queue_next_remove_rects_.clear();
     queue_upcoming_rects_.clear();
-    queue_upcoming_remove_rects_.clear();
     track_row_rects_.clear();
     track_heart_rects_.clear();
     queued_mark_rects_.clear();
@@ -9952,10 +9884,10 @@ void View::Paint(HDC dc, int width, int height)
     shortcut_tile_rects_.clear();
     home_show_all_rects_.clear();
     top_bar_ = menu_btn_rect_ = back_btn_rect_ = forward_btn_rect_ = home_btn_rect_ = search_clear_rect_ =
-        browse_btn_rect_ = library_collapse_rect_ = library_create_rect_ = library_sort_rect_ = library_search_btn_rect_ =
+        browse_btn_rect_ = library_create_rect_ = library_sort_rect_ = library_search_btn_rect_ =
             library_liked_rect_ = library_songs_rect_ = shuffle_rect_ = prev_rect_ = play_rect_ = next_rect_ = repeat_rect_ =
                 seek_rect_ = volume_rect_ = heart_btn_rect_ = search_rect_ = search_caret_rect_ = avatar_rect_ =
-                    settings_btn_rect_ = setting_crossfade_rect_ = setting_equalizer_rect_ = setting_exclusive_rect_ = setting_dj_rect_ =
+                    setting_crossfade_rect_ = setting_equalizer_rect_ = setting_exclusive_rect_ = setting_dj_rect_ =
                         setting_animations_rect_ = setting_discord_rect_ = setting_visualizer_rect_ = setting_online_rect_ = setting_add_folder_rect_ =
                             setting_fade_rect_ = setting_sync_rect_ =
                             add_songs_rect_ = add_folder_rect_ = home_add_rect_ = dj_btn_rect_ = dj_back_rect_ = dj_next_rect_ = dj_off_rect_ =
@@ -9964,12 +9896,11 @@ void View::Paint(HDC dc, int width, int height)
                                         now_view_open_queue_rect_ = lyrics_btn_rect_ = lyrics_panel_rect_ = lyrics_close_rect_ =
                                             lyrics_area_rect_ = lyrics_earlier_rect_ = lyrics_later_rect_ = lyrics_offset_rect_ =
                                                 device_btn_rect_ = output_strip_rect_ = connect_panel_rect_ = connect_close_rect_ =
-                                                    device_list_rect_ = queue_btn_rect_ = queue_panel_rect_ = queue_list_rect_ =
-                                                        queue_close_rect_ = queue_clear_rect_ = sleep_btn_rect_ = sleep_menu_rect_ =
+                                                    device_list_rect_ = queue_btn_rect_ = queue_panel_rect_ =
+                                                        queue_clear_rect_ = sleep_btn_rect_ = sleep_menu_rect_ =
                                                             playlist_title_rect_ = playlist_cover_rect_ = playlist_header_rect_ =
                                                                 playlist_play_rect_ = playlist_shuffle_rect_ = playlist_save_rect_ =
-                                                                    playlist_more_rect_ = choose_cover_rect_ =
-                                                                        remove_cover_rect_ = RECT{};
+                                                                    playlist_more_rect_ = RECT{};
     spectrum_rects_[0] = spectrum_rects_[1] = spectrum_rects_[2] = seek_thumb_rect_ = phone_sync_btn_rect_ = phone_sync_action_rect_ = RECT{};
     stats_btn_rect_ = stats_empty_rect_ = RECT{};
     scrobble_token_rect_ = scrobble_login_rect_ = scrobble_toggle_rect_ = scrobble_note_rect_ = RECT{};

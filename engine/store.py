@@ -104,6 +104,12 @@ class Store:
 
     def replace_auto_playlists(self, day, playlists):
         rows = [(p['name'], p['kind'], day, json.dumps(p['tracks']), p.get('subtitle') or '') for p in playlists]
+        if self.together:
+            self.db.execute('delete from auto_playlists')
+            self.db.executemany(
+                'insert into auto_playlists (name, kind, day, track_ids, subtitle) values (?, ?, ?, ?, ?)', rows
+            )
+            return
         with self.db:
             self.db.execute('delete from auto_playlists')
             self.db.executemany(

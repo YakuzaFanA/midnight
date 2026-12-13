@@ -418,6 +418,46 @@ class Home(unittest.TestCase):
             self.assertNotIn('Overdrive', [t['title'] for t in calm['tracks']])
             self.assertIsNone(export.mood(store, 'sad'))
 
+    def test_home_lists_shares_one_taste_model_across_mood_mixes_with_identical_output(self):
+        import random
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store()
+            self.addCleanup(store.close)
+            samples = [
+                ('ambient', 70), ('rock', 150), ('classical', 85), ('synthwave', 85),
+                ('bossa nova', 80), ('ballad', 84), ('bedroom pop', 96), ('emo', 76),
+                ('chill pop', 98), ('funk', 116), ('edm', 138), ('chamber pop', 72), ('classic rock', 118),
+            ]
+            now = 1_780_000_000
+            for idx, (genre, bpm) in enumerate(samples):
+                for k in range(3):
+                    tid = f'C:\\Music\\m_{idx}_{k}.flac'
+                    store.upsert_track(tid, title=f'Song {idx} {k}', artist=f'Art {idx}_{k}',
+                                       genre=genre, bpm=bpm, duration=200)
+                    store.record_play(tid, 190, 200, at=now - (idx * 3 + k) * 60)
+            plays = os.path.join(folder, 'plays.jsonl')
+            today = datetime.date(2026, 11, 20)
+            real_random = random.Random
+
+            with mock.patch.object(taste, 'on_disk', return_value=True), \
+                    mock.patch.object(taste.time, 'time', return_value=now), \
+                    mock.patch.object(taste.random, 'Random', side_effect=lambda *a: real_random(123)):
+                expected = [
+                    {'name': picked['name'], 'kind': export.KINDS_FOR_BROWSE, 'tracks': picked['tracks']}
+                    for name in taste.MOODS
+                    for picked in (export.mood(store, name),)
+                ]
+
+            with mock.patch.object(taste, 'on_disk', return_value=True), \
+                    mock.patch.object(taste.time, 'time', return_value=now), \
+                    mock.patch.object(taste.random, 'Random', side_effect=lambda *a: real_random(123)), \
+                    mock.patch.object(taste, 'Taste', wraps=taste.Taste) as taste_cls:
+                lists = export.home_lists(store, plays, today=today, hour=14, dj_set=['C:\\Music\\m_0_0.flac'])
+
+            self.assertEqual(taste_cls.call_count, 1)
+            browse = [p for p in lists if p['kind'] == export.KINDS_FOR_BROWSE]
+            self.assertEqual(browse, expected)
+
 
 if __name__ == '__main__':
     unittest.main()
