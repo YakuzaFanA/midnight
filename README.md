@@ -16,6 +16,10 @@ A music player based and inspired by the Spotify desktop player. it only plays s
 
 ![Full-screen lyrics](docs/img/lyrics.png)
 
+![Listening stats by week, month, year and all time](docs/img/stats.png)
+
+[![The visualizer. Click to watch the video.](docs/img/visualizer.png)](docs/img/visualizer.mp4)
+
 ## Why I made Midnight
 Honestly, It first started as a AIMP plugin to just get that Spotify look and feel, But then slowly turned into its own thing, I did vibecoded it and I will admit that, but I made sure to test everything before even considering a public release and I debugged and test every time, and hopefully who reads this can get past that and give it a try.
 
