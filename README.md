@@ -1,6 +1,6 @@
 # Midnight
 
-A music player based and inspired by the Spotify desktop player. it only plays songs you already have on your PC. Midnight has many features including that it can learn your favorite song, make playlist and daily mixes, visualizer, and discord RPC and many more that can be read below
+A music player inspired by the Spotify desktop player. It only plays songs you already have on your PC. Midnight has many features, including learning your favorite songs, making playlists and daily mixes, a visualizer, and Discord Rich Presence. More below.
 
 ![Midnight home screen](docs/img/home.png)
 
@@ -10,6 +10,8 @@ A music player based and inspired by the Spotify desktop player. it only plays s
 - Daily Mixes, mood mixes, On Repeat, Discover and Smart Shuffle, made from what you play, skip and like.
 - Full-screen synced lyrics, from tags, `.lrc` files or LRCLIB.
 - A visualizer page that moves with the music.
+- A listening stats page (week, month, year, all time) and optional scrobbling to ListenBrainz.
+- Discord Rich Presence, which shows what you're playing (a setting turns it off).
 - A small always-on-top mini-player.
 - A DJ that introduces songs from facts in your own history (off at first; speaking needs a local voice setup).
 - Phone sync with the Android app over your home network.
@@ -21,7 +23,7 @@ A music player based and inspired by the Spotify desktop player. it only plays s
 [![The visualizer. Click to watch the video.](docs/img/visualizer.png)](docs/img/visualizer.mp4)
 
 ## Why I made Midnight
-Honestly, It first started as a AIMP plugin to just get that Spotify look and feel, But then slowly turned into its own thing, I did vibecoded it and I will admit that, but I made sure to test everything before even considering a public release and I debugged and test every time, and hopefully who reads this can get past that and give it a try.
+Honestly, it first started as an AIMP plugin to just get that Spotify look and feel, but then slowly turned into its own thing. I vibe-coded it and I'll admit that, but I made sure to test everything before even considering a public release, and I debugged and tested every time. Hopefully whoever reads this can get past that and give it a try.
 
 ## Download
 
