@@ -1,6 +1,6 @@
 # Midnight — Design direction
 
-Applies to the Midnight window (`plugin/ui_view.cpp`) and its `theme.json`. Read it with `RULES.md` before touching any UI.
+Applies to the Midnight window (`plugin/ui_view.cpp`, `ui_view.h` and the `plugin/ui_*.cpp` files listed in `plugin/ui_sources.bat`) and its `theme.json`. Read it with `RULES.md` before touching any UI.
 
 **Source of direction.** Mood, cover style and layered surfaces come from the owner's answers: *cool and nocturnal*, *clear hierarchy*, *no clutter*. Desktop ergonomics pair a familiar music-player workspace (`Your Library` left rail, top navigation & search bar, central editorial shelves, collapsible right rail, and bottom playback bar) with Midnight's cool nocturnal palette.
 

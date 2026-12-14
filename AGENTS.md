@@ -27,7 +27,7 @@ If a task seems to need one of these, stop and ask. Only the maintainer edits th
 | Folder | What it is |
 |---|---|
 | `app/` | The Windows app: window, audio (BASS), player |
-| `plugin/` | The screen (`ui_view.*`) and its host code (`ui_host.*`, `ui_files.cpp`); C++ with GDI+ |
+| `plugin/` | The screen (`ui_view.h` and the `ui_*.cpp` files in `ui_sources.bat`, grouped by feature; the map is in `docs/Midnight-code-guide.md`) and its host code (`ui_host.*`, `ui_files.cpp`); C++ with GDI+ |
 | `engine/` | Python: taste, mixes, lyrics, covers, sync, scrobbling, stats, DJ. Standard library, plus pykakasi if it is installed |
 | `installer/` | Builds the Setup exe and the portable zip (`pack.py`) |
 | `docs/` | How it works |
