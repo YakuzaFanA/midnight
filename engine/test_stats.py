@@ -95,6 +95,25 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(result['top_artists'][0]['minutes'], 3.0)
         self.assertEqual(result['top_songs'][0]['minutes'], 3.0)
 
+    def test_finished_short_song_counts_but_stopping_early_is_a_skip(self):
+        self.add_track('intro', 'Intro', 'Mira Vale', duration=20)
+        now = ts(2026, 6, 10)
+        self.store.record_play('intro', 20, 20, now - 60)
+        self.store.record_play('intro', 19, 20, now - 30)
+
+        result = stats.period_stats(self.store, 'week', now=now, include_all_plays=True)
+        self.assertEqual(result['plays'], 1)
+        self.assertEqual(result['skips'], 1)
+        self.assertEqual(result['total_minutes'], 0.3)
+        self.assertEqual(result['all_plays'], 1)
+        self.assertEqual(stats.wrapped(self.store, 2026)['plays'], 1)
+
+    def test_missing_play_duration_uses_track_length_or_thirty_seconds(self):
+        play = {'listened': 20, 'duration': 0}
+        self.assertFalse(stats.is_skip(play, {'duration': 20}))
+        self.assertTrue(stats.is_skip(play))
+        self.assertFalse(stats.is_skip({'listened': 30}))
+
     def test_skips_noise_and_thirty_second_threshold(self):
         self.add_track('a1', 'Slow Rain', 'Mira Vale', 'ambient', duration=200)
         self.add_track('b1', 'Open Roads', 'Kestrel', 'acoustic', duration=200)

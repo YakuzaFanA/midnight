@@ -33,18 +33,24 @@ MONTHS = (
 )
 
 
-def listened_seconds(play, track=None):
-    """Actual seconds heard for one play, capped at the track length when known."""
+def _play_stats(play, track):
+    """Seconds heard and whether the listener stopped before 30 seconds or the song's end, whichever comes first."""
     listened = max(0.0, float(play.get('listened') or 0.0))
     duration = float(play.get('duration') or 0.0)
     if duration <= 0.0 and track:
         duration = float(track.get('duration') or 0.0)
-    return min(listened, duration) if duration > 0.0 else listened
+    if duration > 0:
+        return min(listened, duration), listened < min(SKIP_SECONDS, duration)
+    return listened, listened < SKIP_SECONDS
+
+
+def listened_seconds(play, track=None):
+    """Actual seconds heard for one play, capped at the track length when known."""
+    return _play_stats(play, track)[0]
 
 
 def is_skip(play, track=None):
-    """True when the play stopped before SKIP_SECONDS (30 s)."""
-    return listened_seconds(play, track) < SKIP_SECONDS
+    return _play_stats(play, track)[1]
 
 
 def period_bounds(period, now=None):
@@ -152,9 +158,9 @@ def _analyze(tracks, plays, folder=None):
     for p in plays:
         tid = p['track_id']
         track = by_id.get(tid) or {'id': tid}
-        secs = listened_seconds(p, track)
+        secs, skipped = _play_stats(p, track)
         skey = song_key(track) or tid
-        if secs < SKIP_SECONDS:
+        if skipped:
             skip_count += 1
             skip_counts[skey] += 1
             skip_tracks[skey][tid] = track
