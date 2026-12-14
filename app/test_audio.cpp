@@ -793,7 +793,10 @@ int wmain()
         TestWriteExclusiveLog(path, "new log");
         CHECK(std::filesystem::file_size(old, error) == size);
         std::ifstream fresh(path);
-        CHECK(std::string(std::istreambuf_iterator<char>(fresh), {}) == "new log\n");
+        const std::string line(std::istreambuf_iterator<char>(fresh), {});
+        // every line starts with the time (hh:mm:ss.mmm), so the log can be matched to what happened
+        CHECK(line.size() == 13 + 8 && line.substr(13) == "new log\n" && line[2] == ':' && line[5] == ':' &&
+              line[8] == '.' && line[12] == ' ');
     }
 
     MessageWindow win;

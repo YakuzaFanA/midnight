@@ -63,7 +63,8 @@ cd engine && python -B -m unittest discover -p "test_*.py"
 
 - **No AI slop in the interface:** no neon, glow, decorative gradients, sparkle icons, emoji or bouncy motion. The look is Spotify desktop on a dark navy palette with one accent color. `DESIGN.md` has the details.
 - **No AI-made art.** Icons and images come from open-source sets made by people (Phosphor icons, Figtree font), with their license credited in `installer/THIRD-PARTY.txt`.
-- **Online lookups are off by default** and send only an artist, album or song title (plus a song's length for lyrics) to iTunes, MusicBrainz and Cover Art Archive, LRCLIB and Wikipedia. With lookups off there are no network requests at all. HTTPS only. No user text ever becomes part of a file path.
+- **Online lookups are off by default** and send only an artist, album or song title (plus a song's length for lyrics) to iTunes, MusicBrainz and Cover Art Archive, LRCLIB and Wikipedia. With lookups off, Midnight makes no network requests of its own. HTTPS only. No user text ever becomes part of a file path.
+- **The two other outgoing features** are ListenBrainz scrobbling (off until the user adds a token, and also off when lookups are off) and Discord Rich Presence (on by default, talks only to the local Discord app). Any new outgoing feature must be named in the README's Privacy section.
 - **New features that change behavior start off** and get their own switch in Settings.
 - **No new dependency** without asking first. Anything bundled into the download needs a license that allows it, listed in `THIRD-PARTY.txt`.
 

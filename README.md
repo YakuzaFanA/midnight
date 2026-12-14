@@ -31,7 +31,11 @@ Get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../
 
 ## Privacy
 
-Everything runs and stays on your PC. Online lookups are off by default. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests.
+Everything runs on your PC, and your library, plays and likes stay there. Midnight has no accounts, ads or tracking.
+
+- **Online lookups** are off by default. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests of its own.
+- **ListenBrainz scrobbling** is off until you paste your own token in Settings. Then each play (artist, song, album and when you listened) goes to ListenBrainz. It also stops when online lookups are off.
+- **Discord Rich Presence** is on by default and only does something while the Discord app is running. It tells Discord's app the song, artist, progress and cover so your profile can show what you're playing. Turn it off in Settings.
 
 ## How it works
 

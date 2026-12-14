@@ -57,6 +57,9 @@ void WriteExclusiveLog(const std::wstring& path, const char* why, int code)
 
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"a") == 0 && f) {
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        std::fprintf(f, "%02d:%02d:%02d.%03d ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
         if (code)
             std::fprintf(f, "%s (bass error %d)\n", why, code);
         else
@@ -508,6 +511,10 @@ struct Audio::Impl {
     static void CALLBACK ExclusiveNotify(DWORD notify, DWORD device, void* user)
     {
         auto& impl = *(Impl*)user;
+        char line[96];
+        std::snprintf(line, sizeof line, "windows told us: notify %lu, device %lu (ours %lu)", (unsigned long)notify,
+                      (unsigned long)device, (unsigned long)impl.exclusiveDevice);
+        ExclusiveLog(line);
         if (notify == BASS_WASAPI_NOTIFY_DEFOUTPUT)
             impl.defaultOutputChanged = true;
         LPARAM currentSession = impl.activeSession;
@@ -1069,6 +1076,7 @@ void Audio::OnExclusiveDeviceChange(LPARAM session)
     const bool defaultChanged = session < 0;
     if (!session || impl_->activeSession != (defaultChanged ? -session : session))
         return;
+    ExclusiveLog(defaultChanged ? "restarting: the default output changed" : "restarting: our exclusive output was lost");
     impl_->exclusiveRates.clear();
     const double heard = Position();
     impl_->FreeExclusive();
