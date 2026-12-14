@@ -102,6 +102,29 @@ class AutoLists(unittest.TestCase):
         names = [p['name'] for p in autolists.build(self.store, TODAY, NOW) if p['kind'] == 'daily']
         self.assertEqual(names, ['Daily Mix 1', 'Daily Mix 2'])
 
+    def test_a_song_is_in_one_daily_mix_only_even_across_genres_and_copies(self):
+        s = Store()
+        self.addCleanup(s.close)
+        for genre in ('alpha', 'beta'):
+            for i in range(45):
+                s.upsert_track(f'{genre}{i}', title=f'{genre} {i}', artist=f'{genre} artist {i % 9}', genre=genre, bpm=100, duration=200)
+        for i in range(40):   # in both genres, and each also exists as a second copy under another id
+            for copy in ('a', 'b'):
+                s.upsert_track(f'both{i}{copy}', title=f'Both {i}', artist=f'both artist {i % 9}', genre='alpha; beta', bpm=100, duration=200)
+        for track in s.tracks():
+            s.record_play(track['id'], 195, 200, NOW - DAY)
+        daily = [p for p in autolists.build(s, TODAY, NOW) if p['kind'] == 'daily']
+        self.assertGreaterEqual(len(daily), 2)
+        by_id = {t['id']: t for t in s.tracks()}
+        seen_ids, seen_songs = set(), set()
+        for p in daily:
+            for tid in p['tracks']:
+                self.assertNotIn(tid, seen_ids)
+                key = taste.song_key(by_id[tid])
+                self.assertNotIn(key, seen_songs)
+                seen_ids.add(tid)
+                seen_songs.add(key)
+
     def test_refresh_never_touches_tracks_or_plays(self):
         before = (self.store.tracks(), self.store.plays())
         autolists.refresh(self.store, TODAY, NOW)

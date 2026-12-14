@@ -13,7 +13,6 @@ DAILY_MIN_TRACKS = 15      # in a big library, a Daily Mix shorter than this is 
 BIG_LIBRARY = 200
 MIX_MIN_ARTISTS = 4        # a genre or artist circle needs this many artists to make a Daily Mix
 SESSION_GAP = 30 * 60      # plays further apart than this belong to different listening sessions
-MIX_MAX_OVERLAP = 0.5      # a mix with more than this share of songs from earlier Daily Mixes is dropped
 CIRCLE_SIZE = 12           # artists a seed artist's Daily Mix draws from (the ones played most alongside it)
 CORE_CLUSTER_PARTNERS = 3  # seed + up to 3 related co-listened artists form the 2-4 artist core cluster
 REWIND_AFTER_DAYS = 30
@@ -197,6 +196,12 @@ def _jaccard(a, b):
     return len(a & b) / len(a | b)
 
 
+def _unused(tracks, used, by_id):
+    """The tracks no earlier Daily Mix has: not the same file, and not another copy of the same song."""
+    songs = {song_key(by_id[i]) for i in used if i in by_id} - {None}
+    return [t for t in tracks if t['id'] not in used and song_key(t) not in songs]
+
+
 def artist_mixes(taste, rng, hour, count, size, taken, used=()):
     """Daily Mixes clustered around 2-4 related artists actually played together, ordered smoothly and capped per
     artist. Returns [(seed name, tracks, subtitle)]."""
@@ -275,22 +280,19 @@ def artist_mixes(taste, rng, hour, count, size, taken, used=()):
                 if _key(artist_name(t)) not in blocked_artists and any(in_mood(t, m) for m in liked)
             ]
 
+        pool = _unused(pool, used_set, by_id)
         core_set = set(core[1:])
         circle_set = set(circle)
         extra_scores = {}
         for t in pool:
             ak = _key(artist_name(t))
             bonus = 0.40 if ak == seed else (0.30 if ak in core_set else (0.15 if ak in circle_set else 0.0))
-            if t['id'] in used_set:
-                bonus -= 2.0
             if bonus:
                 extra_scores[t['id']] = bonus
 
         tracks = taste.pick(pool, size, rng, hour=hour, strict_cap=True, extra_scores=extra_scores)
         counts = Counter(_key(artist_name(by_id[i])) for i in tracks if artist_name(by_id[i]))
         if len(tracks) < daily_minimum(taste) or len(counts) < MIX_MIN_ARTISTS:
-            continue
-        if sum(1 for i in tracks if i in used_set) > len(tracks) * MIX_MAX_OVERLAP:
             continue
         used_set |= set(tracks)
         featured.update(counts)
@@ -388,11 +390,8 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
             fresh_artists = {_key(artist_name(t)) for t in by_genre[genre] if artist_name(t)} - taken
             if len(fresh_artists) < MIX_MIN_ARTISTS:
                 continue
-            extra_scores = {t['id']: (-2.0 if t['id'] in used else 0.0) for t in by_genre[genre]}
-            tracks = user_taste.pick(by_genre[genre], SIZE, rng, hour=hour, strict_cap=True, extra_scores=extra_scores)
+            tracks = user_taste.pick(_unused(by_genre[genre], used, by_id), SIZE, rng, hour=hour, strict_cap=True)
             if len(tracks) < daily_minimum(user_taste):
-                continue
-            if sum(1 for i in tracks if i in used) >= len(tracks) * MIX_MAX_OVERLAP:
                 continue
             mixes += 1
             used |= set(tracks)
