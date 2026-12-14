@@ -7,7 +7,7 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 | Folder | What is in it |
 |---|---|
 | `app/` | The standalone Windows app: window, audio, playlist and player state |
-| `plugin/` | The screen (`ui_view.*`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
+| `plugin/` | The screen (`ui_view.h` and the sources in `ui_sources.bat`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
 | `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
 | `vendor/` | Third-party libraries (BASS audio). Never edited in place |
@@ -22,14 +22,29 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 
 **Player** (`app/player.*`): the playlist, queue, shuffle and repeat. It remembers its state between runs in `app_state.tsv`.
 
-**Screen** (`plugin/ui_view.cpp`, the biggest file): the whole interface is drawn by hand with GDI+, no widget toolkit.
+**Screen**
+
+Midnight draws the interface with GDI+. Start in `plugin/ui_view.cpp` for frame layout and `plugin/ui_view.h` for state.
 - One `View` class holds all state: current page, scroll, selection, open panels.
 - One `Painter` struct draws a frame. `Paint()` clears hit lists, lays out the panels, then draws top bar, sidebar, main page and bottom bar.
 - Everything clickable is added with `AddHit(rect, ...)` while drawing. A click walks the hit list from the top and runs the matching `Nav` action. Because the hits are made while painting, what you see is exactly what you can click.
-- Pages: Home, Search, Playlist, Liked, Album, Artist, DJ, Settings, Visualizer, Phone sync. `Go(page, ...)` changes page and keeps back/forward history.
+- `Go(page, ...)` in `ui_navigation.cpp` changes page and keeps back/forward history.
 - Motion is plain fades and slides (`kPageAnimMs`, ease-out). With animations off, nothing animates.
 - The font is Figtree, loaded from `app/fonts`.
 - On the Visualizer page, a playlist or search opens inside the Your Library panel (with an X to close it) instead of leaving the page.
+
+The app, player tests, UI tests and stress tests share the list of view sources in `plugin/ui_sources.bat`. Add new view files there once. The following files are all in `plugin/`.
+
+| When changing | Start here |
+|---|---|
+| Shared drawing methods, colors and icons | `ui_painter.h`, `ui_components.cpp`, `ui_internal.h`, `ui_icons.h` |
+| Mouse and keyboard input, menus and navigation | `ui_input.cpp`, `ui_menus.cpp`, `ui_navigation.cpp` |
+| Library data, likes and playlist edits | `ui_library.cpp` |
+| Home, search, browse tiles and the sidebar | `ui_home.cpp`, `ui_browse.cpp`, `ui_sidebar.cpp` |
+| Playlist, album, artist and liked song pages | `ui_playlists.cpp` |
+| Playback bar, mini-player controls, side panels and queue | `ui_playback.cpp`, `ui_panels.cpp` |
+| Lyrics, DJ, smart shuffle and visualizer | `ui_lyrics.cpp`, `ui_dj.cpp`, `ui_shuffle.cpp`, `ui_visualizer.cpp` |
+| Settings, listening stats and phone sync | `ui_settings.cpp`, `ui_stats.cpp`, `ui_phone_sync.cpp` |
 
 **Glue** (`plugin/ui_host.cpp`): turns clicks into actions (play, queue, save), starts the Python engine as hidden background processes, reads the data files, and paints the visualizer picture straight to the window from a timer.
 
