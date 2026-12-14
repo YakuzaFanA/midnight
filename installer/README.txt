@@ -1,22 +1,19 @@
 Midnight
 
-A music player for the songs on your PC. It needs x64-compatible Windows.
+A music player for the songs on your PC. It needs x64-compatible Windows installation.
 
-Run MidnightSetup.exe to install. To remove it later, use Installed apps in
-Windows Settings.
+Run MidnightSetup.exe to install. To remove it later, simply go into installed apps in windows and click uninstall, or right click it
 
-Portable: unzip the whole thing into a folder you can write to, then run
-Midnight.exe. It keeps its saved stuff in the "data" folder next to it.
+if you do not want to install, a portable version is available to download and set up as well.
 
-The download includes Python and FFmpeg.
+Both installing or downloading provides the necessary things for Midnight to run and work properly.
 
 The DJ is off by default and is still a work in progress. Its voice needs a
 separate local setup that is not ready for other computers yet, so for now it
 only shows its screen and written lines. Turn it on in Settings if you want to
 try it.
 
-It plays the songs in your Music folder. Use "Add music" on Home for other
-folders or individual songs. Midnight processes covers and tempo in batches.
+Simply add your music or music folders to get started. Midnight processes covers and tempo in batches.
 
 Exclusive mode in Settings uses WASAPI and starts off.
 Open Mini-Player (the arrows icon in the playback bar) for playback controls that stay on top.
