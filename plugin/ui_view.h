@@ -886,6 +886,10 @@ private:
         Action action;
         bool scrolls;
     };
+    bool ClickMenu(POINT p, Action* action);
+    bool ClickSleepMenu(POINT p, Action* action);
+    bool ClickHit(const Hit& hit, int x, int y, Action* action);
+
     struct RowHit {
         RECT rect;
         int list;
