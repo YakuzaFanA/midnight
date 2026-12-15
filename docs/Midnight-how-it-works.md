@@ -5,6 +5,7 @@ This is the plain version of what's going on under the hood. Everything here run
 ## What it's built with
 
 - The Windows app is C++ with Win32 and GDI+ for the screen, and BASS for the audio.
+- The Linux version uses the same screen code on top of Qt 6, and BASS for the audio too. It plays through BASS in a separate process, so a stuck sound server can't freeze the window.
 - A Python engine keeps your library and play history in a local SQLite file.
 - The recommendations are just scoring rules that run on your computer. There's no model deciding what you hear.
 
@@ -74,7 +75,7 @@ The arrows icon in the playback bar, next to the volume slider, is **Open Mini-P
 
 ## Exclusive mode
 
-**Exclusive mode** is off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
+**Exclusive mode** is Windows only and off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
 
 Some devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
 
@@ -84,7 +85,7 @@ If every song in a folder has the same album tag, Midnight can use `cover.jpg`, 
 
 ## Phone sync
 
-Click **Sync phone** on Home and put your PC and phone on the same local network. On the phone, open Midnight, then **Settings**, then **Phone sync**, and type in the code from the PC the first time. After that, tap **Sync** on the phone while the PC is ready. It can move music files, playlists, hearts and play history.
+Phone sync works on Windows only for now (the Linux version can't make the certificate yet). Click **Sync phone** on Home and put your PC and phone on the same local network. On the phone, open Midnight, then **Settings**, then **Phone sync**, and type in the code from the PC the first time. After that, tap **Sync** on the phone while the PC is ready. It can move music files, playlists, hearts and play history.
 
 ## Visualizer
 

@@ -1,6 +1,6 @@
 # Midnight: how the code works
 
-Midnight is a Windows music player in two parts: the app (C++) and a Python engine that learns your taste. The phone app is not in this repo; the engine only holds the phone sync side.
+Midnight is a music player in two parts: the app (C++) and a Python engine that learns your taste. It runs on Windows, and `linux/` holds an early Linux port of the same app. The phone app is not in this repo; the engine only holds the phone sync side.
 
 ## Folders
 
@@ -10,6 +10,7 @@ Midnight is a Windows music player in two parts: the app (C++) and a Python engi
 | `plugin/` | The screen (`ui_view.h` and the sources in `ui_sources.bat`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
 | `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
+| `linux/` | The Linux port. It reuses `app/` and `plugin/` through small patch files and adds its own window (`win_window.cpp`, Qt 6), audio (`audio.cpp` and `bassio.cpp`, BASS in a child process), and `package.sh`, which builds the `.deb`. See `linux/NOTES.md` |
 | `vendor/` | Third-party libraries (BASS audio). Never edited in place |
 
 ## The desktop app
@@ -53,7 +54,7 @@ The app, player tests, UI tests and stress tests share the list of view sources 
 **Tests:**
 - `plugin\build.bat` builds the plugin and `test_ui.exe`. `test_ui` draws pages to PNGs and checks clicks, navigation and animation with a fake clock.
 - `app\test_player.bat` runs the player with a stubbed audio layer and fixed-seed random actions.
-- `app\test_audio.bat` tests the audio layer.
+- `app\test_audio.bat` tests the audio layer. On Linux, `midnight --test-audio [file]` does the same, and `linux/build.sh` builds the port.
 - `installer\test_pack.py` checks the packaging.
 
 ## The engine (Python)

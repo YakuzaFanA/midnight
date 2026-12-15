@@ -1,10 +1,16 @@
 Midnight uses these free parts made by other people.
 
-BASS - Helps provides the sound and playback
+BASS - provides the sound and playback (Windows and Linux)
   https://www.un4seen.com
   Free if you don't sell your software.
 
-BASS WASAPI - exclusive output, https://www.un4seen.com, free of charge if you dont sell it
+BASS WASAPI - exclusive output on Windows
+  https://www.un4seen.com
+  Free if you don't sell your software.
+
+BASS add-ons on Linux (FLAC, Opus, AAC/M4A, ALAC, WavPack, APE) - read the other file formats
+  https://www.un4seen.com
+  Free if you don't sell your software. They are inside the Linux .deb, with the BASS license text (bass.txt).
 
 FFmpeg - reads covers and song tempo
   https://ffmpeg.org
@@ -13,7 +19,7 @@ FFmpeg - reads covers and song tempo
 Python - provides the learning, storage, and engine
   https://www.python.org
 
-pykakasi - turns Japanese names into romaji for the DJ's spoken lines
+pykakasi - turns Japanese names into romaji for the DJ's spoken lines (Windows download only; the Linux .deb does not include it)
   https://codeberg.org/miurahr/pykakasi  (version 2.3.0)
   GNU General Public License, version 3 or later. The licence text and the list of authors are in
   python\site-packages\_licenses (pykakasi-COPYING.txt). Because this download includes pykakasi,
@@ -25,7 +31,7 @@ anyascii - plain letters from other alphabets, for the DJ's spoken lines
   https://github.com/anyascii/anyascii  (version 0.3.3)
   ISC license, copy in python\site-packages\_licenses.
 
-Phosphor Icons - provides the icons in midnight 
+Phosphor Icons - provides the icons in Midnight
   https://phosphoricons.com
 
 Figtree - the font
