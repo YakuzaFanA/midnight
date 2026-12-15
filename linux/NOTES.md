@@ -18,7 +18,7 @@ Output binary: `linux/out/midnight`. To build a `.deb` into `linux/dist/`:
 bash linux/package.sh
 ```
 
-The default amd64 package is `linux/dist/midnight_1.3.0~alpha3_amd64.deb`. Packaging imports every staged Python module with an isolated data directory, includes both DJ banks and pronunciation data, and requires dpkg-shlibdeps to resolve the linked libraries. The optional voice servers and their reference audio stay out.
+The default amd64 package is `linux/dist/midnight_1.3.0_amd64.deb`. Packaging imports every staged Python module with an isolated data directory, includes both DJ banks and pronunciation data, and requires dpkg-shlibdeps to resolve the linked libraries. The optional voice servers and their reference audio stay out.
 
 ## Runtime and checks
 
@@ -41,7 +41,7 @@ Offscreen rendering still needs a working sound server for playback. To check th
 
 ```bash
 scratch=$(mktemp -d)
-dpkg-deb -x linux/dist/midnight_1.3.0~alpha3_amd64.deb "$scratch"
+dpkg-deb -x linux/dist/midnight_1.3.0_amd64.deb "$scratch"
 export MIDNIGHT_DATA="$scratch/profile" MIDNIGHT_DIR="$scratch/profile" QT_QPA_PLATFORM=offscreen
 mkdir "$MIDNIGHT_DIR"
 ldd "$scratch/usr/bin/midnight"

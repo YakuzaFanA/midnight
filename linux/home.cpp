@@ -222,6 +222,21 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     ok &= Check(a.Playing() && a.Position() > 2.1, "resume continues after seek", a.Position());
     const bool reachedEnd = WaitFor([&] { return !a.Playing() && a.Position() >= 2.9; }, 3000);
     ok &= Check(reachedEnd, "reaches end", a.Position());
+    {  // songs that cannot be opened are skipped, and a run of them stops playback instead of looping through the queue
+        const QString junk = tone + ".junk.wma";
+        QFile file(junk);
+        file.open(QIODevice::WriteOnly);
+        file.write("this is not audio");
+        file.close();
+        int tries = 0;
+        while (tries < 25 && !a.Paused()) {
+            ++tries;
+            a.Play(junk.toStdWString());
+            WaitFor([&] { return !a.Playing(); }, 1500);
+        }
+        QFile::remove(junk);
+        ok &= Check(a.Paused() && tries >= 19 && tries <= 21, "20 unplayable songs in a row stop playback", tries);
+    }
     if (!realFile.isEmpty()) {
         if (!a.Play(realFile.toStdWString()))
             return Check(false, "opens supplied audio file", 0);

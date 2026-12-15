@@ -114,10 +114,10 @@ struct Backend {
 
     void ResetDecoder(qint64 ms)
     {
-        bassio::Close(decoder);
         decodedUntil = ms * 1000;
-        decoder = bassio::Open(path.toStdString(), true);
-        if (decoder && ms)
+        if (!decoder)
+            decoder = bassio::Open(path.toStdString(), true);
+        if (decoder)
             bassio::Seek(decoder, ms / 1000.0);
     }
 
@@ -136,12 +136,17 @@ struct Backend {
         return true;
     }
 
-    void SelectDevice()
+    void SendDevices()
     {
         QStringList names;
         for (const auto& name : bassio::Devices())
             names.append(QString::fromStdString(name));
         Send(Reply::Devices, names);
+    }
+
+    void SelectDevice()
+    {
+        SendDevices();
         const qint64 at = active ? PositionMs() : 0;
         const int before = deviceIndex;
         if (!Init()) {
@@ -231,10 +236,11 @@ struct Backend {
                 return;
             in >> path >> paused >> startPosition;
             active = true;
+            SendDevices();  // a device plugged in since the last song shows up in the list
             if (!Init())
                 return Finish(Reply::Failed);
-            if (!OpenStream(startPosition))
-                return Finish(Reply::End);  // a file BASS cannot open is skipped, like on Windows
+            if (!OpenStream(startPosition))  // a file BASS cannot open is skipped; a device that refuses to play is a failure
+                return Finish(stream ? Reply::Failed : Reply::End);
         } else if (command == Command::Volume) {
             in >> volume;
             bassio::SetVolume(stream, volume);
@@ -299,7 +305,7 @@ struct Audio::Impl {
     HWND window = nullptr;
     UINT message = 0;
     LONG serial = 0;
-    int generation = 0, delay = 80;
+    int generation = 0, delay = 80, unplayable = 0;  // unplayable: songs in a row that ended with nothing played
     qint64 position = 0, duration = 0;
     float volume = 1;
     bool active = false, paused = false, requestedNext = false, failed = false, silent = false;
@@ -339,6 +345,7 @@ struct Audio::Impl {
             return;
         ++generation;
         failed = true;
+        unplayable = 0;
         paused = active;
         qWarning("Midnight: audio output unavailable or stalled. Check PulseAudio and press Play to retry.");
         backend.kill();
@@ -404,6 +411,9 @@ struct Audio::Impl {
         while (!decoded.empty() && decoded.front().start + decoded.front().buffer.duration() < (position - kHistoryMs) * 1000)
             decoded.pop_front();
         if (reply == Reply::End) {
+            unplayable = duration > 0 ? 0 : unplayable + 1;
+            if (unplayable >= 20)
+                return Fail();
             const auto following = next;
             if (!following.empty() && ReadableAudio(following)) {
                 Start(following, false);

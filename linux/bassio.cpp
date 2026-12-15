@@ -30,8 +30,16 @@ int FindDevice(const std::string& name)
 
 bool Init(int device, const std::string& pluginDir)
 {
-    if (!BASS_Init(device, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY)
-        return false;
+    if (!BASS_Init(device, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY) {
+        // The ALSA default is not routed to the sound server on some systems (minimal installs, WSL): try the sound server itself.
+        bool started = false;
+        BASS_DEVICEINFO info;
+        for (int i = 1; !started && device == -1 && BASS_GetDeviceInfo(i, &info); ++i)
+            if ((info.flags & BASS_DEVICE_ENABLED) && info.name && (strstr(info.name, "PulseAudio") || strstr(info.name, "PipeWire")))
+                started = BASS_Init(i, 44100, 0, nullptr, nullptr);
+        if (!started)
+            return false;
+    }
     // flac, opus, aac/m4a, wavpack, ape and alac come as add-on libraries next to libbass.so
     if (DIR* dir = opendir(pluginDir.c_str())) {
         while (const dirent* entry = readdir(dir))

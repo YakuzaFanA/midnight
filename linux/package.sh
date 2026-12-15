@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-version=${1:-1.3.0~alpha3}
+version=${1:-1.3.0}
 arch=$(dpkg --print-architecture)
 dist=linux/dist
 deb="$dist/midnight_${version}_${arch}.deb"
@@ -145,7 +145,7 @@ chmod 0644 "$stage/usr/share/doc/midnight/copyright"
 cat <<EOF | gzip -n -9 > "$stage/usr/share/doc/midnight/changelog.gz"
 midnight (${version}) unstable; urgency=low
 
-  * Build the alpha 3 desktop player for Ubuntu 24.04.
+  * Build the 1.0 desktop player for Ubuntu 24.04.
 
  -- Midnight <packaging@midnight.invalid>  $(date -R -u)
 EOF
@@ -217,6 +217,7 @@ Architecture: ${arch}
 Installed-Size: ${installed_size}
 Maintainer: Midnight <packaging@midnight.invalid>
 Depends: ${shlibs_depends}, ${runtime_depends}
+Recommends: libasound2-plugins | pipewire-alsa
 Description: Nocturnal desktop music player
  Midnight is a desktop music player for local audio libraries featuring
  library scanning, curated mixes, playlists, lyrics, and audio visualization.

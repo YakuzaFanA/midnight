@@ -27,14 +27,14 @@ Honestly, it first started as an AIMP plugin to just get that Spotify look and f
 
 ## Download
 
-All builds are pre-releases for now, so expect bugs. See the [releases page](../../releases).
+Midnight 1.0 is on the [releases page](../../releases/latest).
 
-**Windows:** get `MidnightSetup.exe` or `Midnight-Portable.zip` from [alpha-3](../../releases/tag/alpha-3). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
+**Windows:** get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
 
-**Linux (early):** get the `.deb` from [alpha-3-linux](../../releases/tag/alpha-3-linux) and install it:
+**Linux (early):** get `Midnight-1.0-linux-amd64.deb` from the [latest release](../../releases/latest) and install it:
 
 ```
-sudo apt install ./Midnight-alpha-3-linux-amd64.deb
+sudo apt install ./Midnight-1.0-linux-amd64.deb
 ```
 
 It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output don't work on Linux yet. The release notes list everything.
