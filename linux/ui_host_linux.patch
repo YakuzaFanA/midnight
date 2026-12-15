@@ -1,0 +1,864 @@
+--- a/plugin/ui_host.cpp
++++ b/plugin/ui_host.cpp
+@@ -2,9 +2,14 @@
+ #include "ui_host.h"
+ #include "launch.h"
+ 
+-#include <mmsystem.h>
++#include "win_process.h"
++#include <QAudioOutput>
++#include <QFileDialog>
++#include <QDesktopServices>
++#include <QMediaPlayer>
++#include <QUrl>
++#include <QWidget>
+ #include <shellapi.h>
+-#include <shobjidl.h>
+ #include <windowsx.h>
+ #include <algorithm>
+ #include <cmath>
+@@ -26,13 +31,11 @@
+ {
+     if (dir.empty())
+         return {};
+-    const std::wstring path = dir + L"\\ui.log";
+-    WIN32_FILE_ATTRIBUTE_DATA file{};
+-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file) &&
+-        (file.nFileSizeHigh || file.nFileSizeLow > 1024 * 1024) &&
++    const std::wstring path = dir + L"/ui.log";
++    if (QFileInfo(QString::fromStdWString(path)).size() > 1024 * 1024 &&
+         !MoveFileExW(path.c_str(), (path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING))
+         return {};
+-    return std::ofstream(path, std::ios::app);
++    return std::ofstream(Utf8(path), std::ios::app);
+ }
+ 
+ bool FileExists(const std::wstring& path)
+@@ -64,73 +67,27 @@
+ std::vector<std::wstring> PickFileDialogPaths(HWND owner, const wchar_t* title, const wchar_t* filterLabel, const wchar_t* filterSpec,
+                                               bool multiSelect, bool folders)
+ {
+-    std::vector<std::wstring> out;
+-    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+-    bool coOwned = (coHr == S_OK || coHr == S_FALSE);
+-    if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE)
+-        return out;
+-
+-    IFileOpenDialog* dlg = nullptr;
+-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) && dlg) {
+-        DWORD opts = 0;
+-        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+-            opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+-            if (folders)
+-                opts |= FOS_PICKFOLDERS;
+-            else
+-                opts |= FOS_FILEMUSTEXIST;
+-            if (multiSelect)
+-                opts |= FOS_ALLOWMULTISELECT;
+-            dlg->SetOptions(opts);
+-        }
+-        if (title)
+-            dlg->SetTitle(title);
+-        if (!folders && filterLabel && filterSpec) {
+-            COMDLG_FILTERSPEC spec[1] = {{filterLabel, filterSpec}};
+-            dlg->SetFileTypes(1, spec);
+-            dlg->SetFileTypeIndex(1);
+-        }
+-        if (SUCCEEDED(dlg->Show(owner))) {
+-            auto readItem = [](IShellItem* item) -> std::wstring {
+-                PWSTR path = nullptr;
+-                std::wstring result;
+-                if (item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+-                    result = path;
+-                    CoTaskMemFree(path);
+-                }
+-                return result;
+-            };
+-            if (multiSelect) {
+-                IShellItemArray* items = nullptr;
+-                if (SUCCEEDED(dlg->GetResults(&items)) && items) {
+-                    DWORD count = 0;
+-                    if (SUCCEEDED(items->GetCount(&count))) {
+-                        for (DWORD i = 0; i < count; ++i) {
+-                            IShellItem* item = nullptr;
+-                            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+-                                std::wstring p = readItem(item);
+-                                if (!p.empty())
+-                                    out.push_back(std::move(p));
+-                                item->Release();
+-                            }
+-                        }
+-                    }
+-                    items->Release();
+-                }
+-            } else {
+-                IShellItem* item = nullptr;
+-                if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+-                    std::wstring p = readItem(item);
+-                    if (!p.empty())
+-                        out.push_back(std::move(p));
+-                    item->Release();
+-                }
+-            }
++    const auto caption = QString::fromWCharArray(title);
++    QStringList paths;
++    if (folders) {
++        const auto path = QFileDialog::getExistingDirectory(owner, caption);
++        if (!path.isEmpty())
++            paths.append(path);
++    } else {
++        QString patterns = QString::fromWCharArray(filterSpec);
++        patterns.replace(';', ' ');
++        const QString filter = QString::fromWCharArray(filterLabel) + " (" + patterns + ')';
++        if (multiSelect) {
++            paths = QFileDialog::getOpenFileNames(owner, caption, {}, filter);
++        } else {
++            const auto path = QFileDialog::getOpenFileName(owner, caption, {}, filter);
++            if (!path.isEmpty())
++                paths.append(path);
+         }
+-        dlg->Release();
+     }
+-    if (coOwned)
+-        CoUninitialize();
++    std::vector<std::wstring> out;
++    for (const auto& path : paths)
++        out.push_back(path.toStdWString());
+     return out;
+ }
+ 
+@@ -143,80 +100,47 @@
+     bool Start(const std::wstring& path)
+     {
+         Stop();
+-        std::string bytes = ReadFileBytes(path);
+-        if (!ParseWavBytes(bytes, wav_) || wav_.pcm.size() > 64 * 1024 * 1024) {
+-            wav_ = {};
+-            return false;
+-        }
+-        WAVEFORMATEX wfx{};
+-        wfx.wFormatTag = WAVE_FORMAT_PCM;
+-        wfx.nChannels = wav_.channels;
+-        wfx.nSamplesPerSec = wav_.sampleRate;
+-        wfx.nAvgBytesPerSec = wav_.avgBytesPerSec;
+-        wfx.nBlockAlign = wav_.blockAlign;
+-        wfx.wBitsPerSample = wav_.bitsPerSample;
+-        if (waveOutOpen(&out_, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+-            out_ = nullptr;
+-            wav_ = {};
+-            return false;
+-        }
+-        hdr_ = {};
+-        hdr_.lpData = reinterpret_cast<LPSTR>(wav_.pcm.data());
+-        hdr_.dwBufferLength = (DWORD)wav_.pcm.size();
+-        if (waveOutPrepareHeader(out_, &hdr_, sizeof(hdr_)) != MMSYSERR_NOERROR) {
+-            Stop();
++        if (!ParseWavBytes(ReadFileBytes(path), wav_) || wav_.pcm.size() > 64 * 1024 * 1024)
+             return false;
+-        }
+-        prepared_ = true;
+-        if (waveOutWrite(out_, &hdr_, sizeof(hdr_)) != MMSYSERR_NOERROR) {
+-            Stop();
+-            return false;
+-        }
+-        startTick_ = GetTickCount64();
+-        return true;
++        output_ = std::make_unique<QAudioOutput>();
++        player_ = std::make_unique<QMediaPlayer>();
++        player_->setAudioOutput(output_.get());
++        player_->setSource(QUrl::fromLocalFile(QString::fromStdWString(path)));
++        player_->play();
++        start_ = GetTickCount64();
++        return player_->error() == QMediaPlayer::NoError;
+     }
+ 
+     bool IsDone() const
+     {
+-        if (!out_)
+-            return true;
+-        if (hdr_.dwFlags & WHDR_DONE)
+-            return true;
+-        double maxSec = std::max(3.0, wav_.durationSeconds() + 5.0);
+-        return (GetTickCount64() - startTick_) / 1000.0 >= maxSec;
++        return !player_ || player_->source().isEmpty() || player_->mediaStatus() == QMediaPlayer::EndOfMedia ||
++               player_->error() != QMediaPlayer::NoError ||
++               (GetTickCount64() - start_) / 1000.0 >= std::max(3.0, wav_.durationSeconds() + 5.0);
+     }
+ 
+     double CurrentLevel(double fallbackClock) const
+     {
+-        if (!out_)
++        if (!player_ || player_->source().isEmpty())
+             return DjSynthesizeLevel(fallbackClock);
+-        MMTIME mm{};
+-        mm.wType = TIME_BYTES;
+-        if (waveOutGetPosition(out_, &mm, sizeof(mm)) == MMSYSERR_NOERROR && mm.wType == TIME_BYTES)
+-            return DjWavLevel(wav_, mm.u.cb);
+-        return DjSynthesizeLevel(fallbackClock);
++        return DjWavLevel(wav_, size_t(player_->position()) * wav_.avgBytesPerSec / 1000);
+     }
+ 
+     void Stop()
+     {
+-        if (out_) {
+-            waveOutReset(out_);
+-            if (prepared_)
+-                waveOutUnprepareHeader(out_, &hdr_, sizeof(hdr_));
+-            waveOutClose(out_);
+-            out_ = nullptr;
++        if (player_) {
++            player_->stop();
++            player_->setSource(QUrl());
+         }
+-        prepared_ = false;
+-        hdr_ = {};
++        player_.reset();
++        output_.reset();
+         wav_ = {};
+     }
+ 
+ private:
+-    HWAVEOUT out_ = nullptr;
+-    WAVEHDR hdr_{};
+-    bool prepared_ = false;
++    std::unique_ptr<QAudioOutput> output_;
++    std::unique_ptr<QMediaPlayer> player_;
+     WavData wav_;
+-    ULONGLONG startTick_ = 0;
++    ULONGLONG start_ = 0;
+ };
+ 
+ HomeWindow::HomeWindow() : wav_(new WavPlayer()) {}
+@@ -248,11 +172,11 @@
+         presence_.reset(new discord::Presence());
+     g_djWindow = this;
+     if (!dir_.empty()) {
+-        SetFlagFile(dir_ + L"\\dj_set", false);
++        SetFlagFile(dir_ + L"/dj_set", false);
+         WriteDjOff(true);
+     }
+     DjLine existing;
+-    if (ParseDjLine(ReadFileBytes(dir_ + L"\\dj_line.json"), 0, existing))
++    if (ParseDjLine(ReadFileBytes(dir_ + L"/dj_line.json"), 0, existing))
+         lastLineId_ = existing.id;
+     dj_.enabled = false;
+     return true;
+@@ -293,6 +217,8 @@
+     CancelIntro(true);
+     CloseDjProcess(false);
+     CancelBreak(true);
++    if (wav_)
++        wav_->Stop();
+     RestoreVolume();
+     RestoreShuffle();
+     SetDjSetMode(false);
+@@ -314,7 +240,7 @@
+ 
+ void HomeWindow::StartEngineSync()
+ {
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (engine.empty())
+         return;
+     if (syncProcess_ && WaitForSingleObject(syncProcess_, 0) == WAIT_TIMEOUT) {
+@@ -338,13 +264,18 @@
+ {
+     if (phoneProcess_)
+         return;
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     view_.phone_sync = {PhoneSyncState::Failed};
+     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+     HANDLE childInput = nullptr, childOutput = nullptr;
+     if (engine.empty() || !CreatePipe(&childInput, &phoneInput_, &inherit, 0))
+         return;
+-    CreatePipe(&phoneOutput_, &childOutput, &inherit, 0);
++    if (!CreatePipe(&phoneOutput_, &childOutput, &inherit, 0)) {
++        CloseHandle(childInput);
++        CloseHandle(phoneInput_);
++        phoneInput_ = nullptr;
++        return;
++    }
+     SetHandleInformation(phoneInput_, HANDLE_FLAG_INHERIT, 0);
+     SetHandleInformation(phoneOutput_, HANDLE_FLAG_INHERIT, 0);
+     std::wstring command = PythonCommand(L"phone_sync.py");
+@@ -416,7 +347,7 @@
+     if (statsProcess_)
+         return;
+     view_.stats.step = ListeningStats::Failed;
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (engine.empty())
+         return;
+ 
+@@ -424,7 +355,7 @@
+     HANDLE output = nullptr, childOutput = nullptr;
+     if (!CreatePipe(&output, &childOutput, &inherit, 0))
+         return;
+-    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
++    HANDLE input = CreateFileW(L"/dev/null", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+     if (input != INVALID_HANDLE_VALUE && SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0)) {
+         const wchar_t* periods[] = {L"week", L"month", L"year", L"all"};
+@@ -465,13 +396,13 @@
+ void HomeWindow::StartScrobble(const std::wstring& args, const std::string& input, ScrobbleJob job)
+ {
+     StopScrobble();
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     std::wstring folder = dir_;
+     while (!folder.empty() && folder.back() == L'\\')
+         folder.pop_back();
+     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+     HANDLE childInput = nullptr, parentInput = nullptr, parentOutput = nullptr, childOutput = nullptr;
+-    HANDLE errors = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
++    HANDLE errors = CreateFileW(L"/dev/null", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+     bool started = false;
+     if (!engine.empty() && !folder.empty() && errors != INVALID_HANDLE_VALUE && CreatePipe(&childInput, &parentInput, &inherit, 0) &&
+@@ -580,7 +511,7 @@
+     if (dir_.empty() || !view_.scrobble.connected || !view_.scrobble.on || playedSeconds < 30.0 || path.empty() ||
+         path.find(L'"') != std::wstring::npos)
+         return;
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     std::wstring folder = dir_;
+     while (!folder.empty() && folder.back() == L'\\')
+         folder.pop_back();
+@@ -637,8 +568,8 @@
+     if (dir_.empty() || !playlistsRead_ || !likesRead_ || QuestionOpen())
+         return;
+     Library merge;
+-    if (!LoadHomeFile(dir_ + L"\\sync_merge.tsv", merge) || merge.lists.empty() || merge.lists[0].kind != L"id" ||
+-        merge.lists[0].name == ReadFirstLine(dir_ + L"\\sync_merge.applied"))
++    if (!LoadHomeFile(dir_ + L"/sync_merge.tsv", merge) || merge.lists.empty() || merge.lists[0].kind != L"id" ||
++        merge.lists[0].name == ReadFirstLine(dir_ + L"/sync_merge.applied"))
+         return;
+     std::vector<std::wstring> likes = view_.likes();
+     for (const PlaylistItem& from : merge.lists) {
+@@ -658,18 +589,18 @@
+             view_.AddTracksToPlaylist(index, from.tracks);
+         }
+     }
+-    if (!SaveLikesFile(dir_ + L"\\likes.txt", likes) || !SavePlaylists()) {
++    if (!SaveLikesFile(dir_ + L"/likes.txt", likes) || !SavePlaylists()) {
+         Log("save phone sync", HRESULT_FROM_WIN32(GetLastError()));
+         return;
+     }
+-    std::ofstream(dir_ + L"\\sync_merge.applied", std::ios::binary) << Utf8(merge.lists[0].name) << "\n";
++    std::ofstream(Utf8(dir_ + L"/sync_merge.applied"), std::ios::binary) << Utf8(merge.lists[0].name) << "\n";
+     Reload();
+     Repaint();
+ }
+ 
+ void HomeWindow::StartDjPrewarm()
+ {
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (VoiceServerCommand(engine, [](const std::wstring& path) {
+             return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+         }).empty())
+@@ -687,7 +618,7 @@
+ 
+ bool HomeWindow::VoiceAvailable()
+ {
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     return !VoiceServerCommand(engine, [](const std::wstring& path) {
+         return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+     }).empty();
+@@ -701,7 +632,7 @@
+     warmStarted_ = true;
+     openTick_ = GetTickCount64();
+     readyCheckTick_ = 0;
+-    DeleteFileW((dir_ + L"\\dj_ready").c_str());
++    DeleteFileW((dir_ + L"/dj_ready").c_str());
+     dj_.ready = false;
+     dj_.warming = true;
+     StartVoiceServer();
+@@ -715,7 +646,7 @@
+     if (!voiceExpected_ || !warmStarted_)
+         return;
+     warmStarted_ = false;
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (engine.empty())
+         return;
+     std::wstring command = PythonCommand(L"dj.py --release");
+@@ -731,7 +662,7 @@
+ 
+ void HomeWindow::StartVoiceServer()
+ {
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     std::wstring command = VoiceServerCommand(engine, [](const std::wstring& path) {
+         return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+     });
+@@ -750,11 +681,11 @@
+ void HomeWindow::Reload()
+ {
+     Library library;
+-    LoadHomeFile(dir_ + L"\\home.tsv", library);
++    LoadHomeFile(dir_ + L"/home.tsv", library);
+     Library userLists;
+     // A file that is there but can't be read keeps what is in memory, and is not written over until it has been read
+-    bool readable = LoadHomeFile(dir_ + L"\\user_playlists.tsv", userLists);
+-    if (readable || !FileExists(dir_ + L"\\user_playlists.tsv")) {
++    bool readable = LoadHomeFile(dir_ + L"/user_playlists.tsv", userLists);
++    if (readable || !FileExists(dir_ + L"/user_playlists.tsv")) {
+         playlistsRead_ = true;
+     } else {
+         for (const PlaylistItem& p : view_.library.lists)
+@@ -787,42 +718,42 @@
+             it = library.lists.insert(it, std::move(p)) + 1;
+         }
+     }
+-    const bool dj = dir_.empty() || GetFileAttributesW((dir_ + L"\\no_dj").c_str()) == INVALID_FILE_ATTRIBUTES;
++    const bool dj = dir_.empty() || GetFileAttributesW((dir_ + L"/no_dj").c_str()) == INVALID_FILE_ATTRIBUTES;
+     if (!dj)
+         library.lists.erase(std::remove_if(library.lists.begin(), library.lists.end(),
+                                            [](const PlaylistItem& p) { return p.kind == L"dj"; }),
+                             library.lists.end());
+-    view_.SetArtistMerges(LoadArtistMerges(dir_ + L"\\artist_merge.tsv"));
++    view_.SetArtistMerges(LoadArtistMerges(dir_ + L"/artist_merge.tsv"));
+     view_.SetLibrary(std::move(library));
+     RefreshImportedTags();
+     std::vector<std::wstring> likes;
+-    if (LoadLikesFile(dir_ + L"\\likes.txt", likes) || !FileExists(dir_ + L"\\likes.txt")) {
++    if (LoadLikesFile(dir_ + L"/likes.txt", likes) || !FileExists(dir_ + L"/likes.txt")) {
+         likesRead_ = true;
+         view_.SetLikes(std::move(likes));
+     }
+     Theme theme;
+-    ApplyThemeJson(ReadFileBytes(dir_ + L"\\theme.json"), theme);
++    ApplyThemeJson(ReadFileBytes(dir_ + L"/theme.json"), theme);
+     view_.theme = theme;
+-    std::wstring profilePath = dir_.empty() ? std::wstring() : (dir_ + L"\\profile.png");
++    std::wstring profilePath = dir_.empty() ? std::wstring() : (dir_ + L"/profile.png");
+     view_.SetProfileImage(FileExists(profilePath) ? profilePath : std::wstring());
+     if (!dir_.empty()) {
+         view_.SetLyricsDir(dir_);
+         std::vector<std::pair<std::wstring, double>> lyricOffsets;
+-        if (LoadLyricsOffsetsFile(dir_ + L"\\lyrics_offsets.tsv", lyricOffsets))
++        if (LoadLyricsOffsetsFile(dir_ + L"/lyrics_offsets.tsv", lyricOffsets))
+             view_.SetLyricsOffsets(std::move(lyricOffsets));
+         std::vector<TrackItem> added;
+-        if (LoadAddedSongsFile(dir_ + L"\\added_songs.tsv", added) && !added.empty()) {
++        if (LoadAddedSongsFile(dir_ + L"/added_songs.tsv", added) && !added.empty()) {
+             int libIdx = view_.EnsureLibraryList();
+             view_.AddTracksToPlaylist(libIdx, added);
+         }
+-        View::animations_enabled = GetFileAttributesW((dir_ + L"\\no_animations").c_str()) == INVALID_FILE_ATTRIBUTES;
++        View::animations_enabled = GetFileAttributesW((dir_ + L"/no_animations").c_str()) == INVALID_FILE_ATTRIBUTES;
+         SettingsState st = view_.settings();
+         st.dj = dj;
+         st.animations = View::animations_enabled;
+-        st.discord = GetFileAttributesW((dir_ + L"\\no_discord").c_str()) == INVALID_FILE_ATTRIBUTES;
+-        st.online = GetFileAttributesW((dir_ + L"\\no_online").c_str()) == INVALID_FILE_ATTRIBUTES;
+-        st.visualizer = GetFileAttributesW((dir_ + L"\\no_visualizer").c_str()) == INVALID_FILE_ATTRIBUTES;
+-        LoadMusicDirsFile(dir_ + L"\\music_dirs.txt", st.musicDirs);
++        st.discord = GetFileAttributesW((dir_ + L"/no_discord").c_str()) == INVALID_FILE_ATTRIBUTES;
++        st.online = GetFileAttributesW((dir_ + L"/no_online").c_str()) == INVALID_FILE_ATTRIBUTES;
++        st.visualizer = GetFileAttributesW((dir_ + L"/no_visualizer").c_str()) == INVALID_FILE_ATTRIBUTES;
++        LoadMusicDirsFile(dir_ + L"/music_dirs.txt", st.musicDirs);
+         view_.SetSettings(st);
+         if (!scrobbleProcess_)
+             StartScrobble(L"--status", {}, ScrobbleJob::Status);  // is scrobbling set up? (no network)
+@@ -833,7 +764,7 @@
+ {
+     if (dir_.empty())
+         return true;
+-    bool saved = playlistsRead_ && SaveUserPlaylistsFile(dir_ + L"\\user_playlists.tsv", view_.library);
++    bool saved = playlistsRead_ && SaveUserPlaylistsFile(dir_ + L"/user_playlists.tsv", view_.library);
+     if (!saved)
+         Log("SaveUserPlaylistsFile", HRESULT_FROM_WIN32(GetLastError()));
+     return saved;
+@@ -999,15 +930,6 @@
+         FocusForm();
+         return;
+     }
+-    // Two Midnights would save over each other's likes and playlists
+-    std::wstring name = L"Local\\Midnight " + dir_;
+-    std::replace(name.begin() + 6, name.end(), L'\\', L'/');
+-    openMutex_ = CreateMutexW(nullptr, FALSE, name.c_str());
+-    if (openMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
+-        CloseOpenMutex();
+-        MessageBoxW(nullptr, L"Midnight is already open. Close that one first.", L"Midnight", MB_ICONINFORMATION);
+-        return;
+-    }
+     open_ = true;
+     StartEngineSync();
+     voiceExpected_ = VoiceAvailable();
+@@ -1018,7 +940,6 @@
+ 
+     window_ = host_->AttachWindow(this);
+     if (!window_) {
+-        CloseOpenMutex();
+         open_ = false;
+         return;
+     }
+@@ -1033,11 +954,11 @@
+     animFast_ = false;
+     lyricsLive_ = false;
+     dj_.ready = true;  // cold but clickable: the first click warms the DJ up
+-    view_.SetNowViewOpen(GetFileAttributesW((dir_ + L"\\now_view").c_str()) != INVALID_FILE_ATTRIBUTES);
++    view_.SetNowViewOpen(GetFileAttributesW((dir_ + L"/now_view").c_str()) != INVALID_FILE_ATTRIBUTES);
+     setMode_ = false;
+     djSetTracks_.clear();
+     if (!dir_.empty()) {
+-        SetFlagFile(dir_ + L"\\dj_set", false);
++        SetFlagFile(dir_ + L"/dj_set", false);
+         WriteDjOff(true);
+     }
+     view_.SetDj(dj_);
+@@ -1059,24 +980,16 @@
+     FocusForm();
+ }
+ 
+-void HomeWindow::CloseOpenMutex()
+-{
+-    if (openMutex_)
+-        CloseHandle(openMutex_);
+-    openMutex_ = nullptr;
+-}
+ 
+ void HomeWindow::Teardown()
+ {
+     pendingAlbumPlay_ = {};
+     CloseMiniPlayer(false);
+-    CloseOpenMutex();
+     UninstallFormDropTarget();
+     StopPhoneSync();
+     StopStats();
+     StopScrobble();
+     StopDjTimer();
+-    CloseVisuals();
+     CancelIntro(true);
+     CloseDjProcess(false);
+     CancelBreak(true);
+@@ -1501,7 +1414,7 @@
+     // The plugin tests load this DLL too: they must never post their test songs to the user's real profile
+     if (GetEnvironmentVariableW(L"MIDNIGHT_NO_DISCORD", nullptr, 0) > 0)
+         return false;
+-    return dir_.empty() || GetFileAttributesW((dir_ + L"\\no_discord").c_str()) == INVALID_FILE_ATTRIBUTES;
++    return dir_.empty() || GetFileAttributesW((dir_ + L"/no_discord").c_str()) == INVALID_FILE_ATTRIBUTES;
+ }
+ 
+ // The cover link the engine found for a song (covers.tsv: "song path<TAB>image link"), or empty.
+@@ -1544,7 +1457,7 @@
+     if (presenceCover_.empty() && !np.path.empty() && !dir_.empty() && now - presenceTrackTick_ < 60000 &&
+         now - presenceCoverTick_ >= 2000) {
+         presenceCoverTick_ = now;
+-        presenceCover_ = FindCoverUrl(dir_ + L"\\covers.tsv", np.path);
++        presenceCover_ = FindCoverUrl(dir_ + L"/covers.tsv", np.path);
+     }
+     discord::Track track;
+     track.path = np.path;
+@@ -1626,7 +1539,7 @@
+         return;
+     }
+     if (action.type == Action::ToggleNowView) {
+-        SetFlagFile(dir_ + L"\\now_view", view_.now_view_open());
++        SetFlagFile(dir_ + L"/now_view", view_.now_view_open());
+         if (view_.now_view_open())
+             SyncQueue();
+         Repaint();
+@@ -1634,7 +1547,7 @@
+     }
+     if (action.type == Action::ToggleLyrics) {
+         if (!dir_.empty())
+-            SetFlagFile(dir_ + L"\\now_view", view_.now_view_open());
++            SetFlagFile(dir_ + L"/now_view", view_.now_view_open());
+         lyricsPollTick_ = GetTickCount64();
+         Repaint();
+         return;
+@@ -1650,7 +1563,7 @@
+     }
+     if (action.type == Action::OpenLink) {
+         if (action.path.rfind(L"https://listenbrainz.org/", 0) == 0)
+-            ShellExecuteW(window_ ? window_->Handle() : nullptr, L"open", action.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
++            QDesktopServices::openUrl(QUrl(QString::fromStdWString(action.path)));
+         return;
+     }
+     if (action.type == Action::LoadStats) {
+@@ -1659,7 +1572,7 @@
+         return;
+     }
+     if (action.type == Action::SetLyricsOffset) {
+-        if (!dir_.empty() && !SaveLyricsOffsetsFile(dir_ + L"\\lyrics_offsets.tsv", view_.lyrics_offsets()))
++        if (!dir_.empty() && !SaveLyricsOffsetsFile(dir_ + L"/lyrics_offsets.tsv", view_.lyrics_offsets()))
+             Log("SaveLyricsOffsetsFile", HRESULT_FROM_WIN32(GetLastError()));
+         return;
+     }
+@@ -1670,7 +1583,7 @@
+         auto picked = PickFileDialogPaths(owner, L"Choose profile picture", L"Image files", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif",
+                                           false, false);
+         if (!picked.empty()) {
+-            std::wstring dst = dir_ + L"\\profile.png";
++            std::wstring dst = dir_ + L"/profile.png";
+             view_.InvalidateArt(dst);
+             if (SaveSquareProfilePng(picked[0], dst)) {
+                 view_.SetProfileImage(dst);
+@@ -1682,7 +1595,7 @@
+     if (action.type == Action::OpenSettings) {
+         if (!dir_.empty()) {
+             SettingsState st = view_.settings();
+-            LoadMusicDirsFile(dir_ + L"\\music_dirs.txt", st.musicDirs);
++            LoadMusicDirsFile(dir_ + L"/music_dirs.txt", st.musicDirs);
+             view_.SetSettings(st);
+         }
+         SyncPlayer();
+@@ -1701,14 +1614,14 @@
+     }
+     if (action.type == Action::ToggleVisualizer) {
+         if (!dir_.empty())
+-            SetFlagFile(dir_ + L"\\no_visualizer", !view_.settings().visualizer);
++            SetFlagFile(dir_ + L"/no_visualizer", !view_.settings().visualizer);
+         Repaint();
+         return;
+     }
+     if (action.type == Action::ToggleDiscord) {
+         bool on = view_.settings().discord;
+         if (!dir_.empty())
+-            SetFlagFile(dir_ + L"\\no_discord", !on);
++            SetFlagFile(dir_ + L"/no_discord", !on);
+         if (on && !presence_ && DiscordWanted())
+             presence_.reset(new discord::Presence());
+         else if (!on)
+@@ -1718,13 +1631,13 @@
+     }
+     if (action.type == Action::ToggleOnline) {
+         if (!dir_.empty())
+-            SetFlagFile(dir_ + L"\\no_online", !view_.settings().online);
++            SetFlagFile(dir_ + L"/no_online", !view_.settings().online);
+         Repaint();
+         return;
+     }
+     if (action.type == Action::ToggleAnimations) {
+         if (!dir_.empty())
+-            SetFlagFile(dir_ + L"\\no_animations", !View::animations_enabled);
++            SetFlagFile(dir_ + L"/no_animations", !View::animations_enabled);
+         Repaint();
+         return;
+     }
+@@ -1763,7 +1676,7 @@
+     }
+     if (action.type == Action::RemoveMusicFolder) {
+         if (!dir_.empty()) {
+-            if (!SaveMusicDirsFile(dir_ + L"\\music_dirs.txt", view_.settings().musicDirs))
++            if (!SaveMusicDirsFile(dir_ + L"/music_dirs.txt", view_.settings().musicDirs))
+                 Log("SaveMusicDirsFile", HRESULT_FROM_WIN32(GetLastError()));
+             StartEngineSync();
+         }
+@@ -1940,10 +1853,10 @@
+         return;
+     }
+     if (action.type == Action::LikeTrack || action.type == Action::UnlikeTrack) {
+-        if (!likesRead_ || !SaveLikesFile(dir_ + L"\\likes.txt", view_.likes()))
++        if (!likesRead_ || !SaveLikesFile(dir_ + L"/likes.txt", view_.likes()))
+             Log("SaveLikesFile", HRESULT_FROM_WIN32(GetLastError()));
+         int rating = action.type == Action::LikeTrack ? 5 : 0;
+-        if (!AppendLikeEventFile(dir_ + L"\\likes.jsonl", action.path, rating, (long long)time(nullptr)))
++        if (!AppendLikeEventFile(dir_ + L"/likes.jsonl", action.path, rating, (long long)time(nullptr)))
+             Log("AppendLikeEventFile", HRESULT_FROM_WIN32(GetLastError()));
+         return;
+     }
+@@ -2233,7 +2146,7 @@
+     }
+     st.musicDirs.push_back(folder);
+     view_.SetSettings(st);
+-    if (!SaveMusicDirsFile(dir_ + L"\\music_dirs.txt", st.musicDirs)) {
++    if (!SaveMusicDirsFile(dir_ + L"/music_dirs.txt", st.musicDirs)) {
+         Log("SaveMusicDirsFile", HRESULT_FROM_WIN32(GetLastError()));
+         return false;
+     }
+@@ -2352,14 +2265,14 @@
+             SavePlaylists();
+         } else {
+             std::vector<TrackItem> saved;
+-            bool readable = LoadAddedSongsFile(dir_ + L"\\added_songs.tsv", saved) || !FileExists(dir_ + L"\\added_songs.tsv");
++            bool readable = LoadAddedSongsFile(dir_ + L"/added_songs.tsv", saved) || !FileExists(dir_ + L"/added_songs.tsv");
+             std::set<std::wstring> savedPaths;
+             for (const auto& track : saved)
+                 savedPaths.insert(MusicPathKey(track.path));
+             for (const TrackItem& tr : imported)
+                 if (savedPaths.insert(MusicPathKey(tr.path)).second)
+                     saved.push_back(tr);
+-            if (!readable || !SaveAddedSongsFile(dir_ + L"\\added_songs.tsv", saved))
++            if (!readable || !SaveAddedSongsFile(dir_ + L"/added_songs.tsv", saved))
+                 Log("SaveAddedSongsFile", HRESULT_FROM_WIN32(GetLastError()));
+         }
+         StartEngineSync();  // reads the new songs' tags and embedded covers; the view reloads when it is done
+@@ -2700,7 +2613,7 @@
+ void HomeWindow::WriteDjOff(bool off)
+ {
+     if (!dir_.empty())
+-        SetFlagFile(dir_ + L"\\dj_off", off);
++        SetFlagFile(dir_ + L"/dj_off", off);
+ }
+ 
+ void HomeWindow::RecordOpenedList(int listIndex)
+@@ -2715,7 +2628,7 @@
+     localtime_s(&local, &now);
+     wchar_t dayBuf[16];
+     swprintf(dayBuf, 16, L"%04d-%02d-%02d", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+-    if (!AppendOpenedEventFile(dir_ + L"\\opened_lists.jsonl", dayBuf, list.name, list.subtitle))
++    if (!AppendOpenedEventFile(dir_ + L"/opened_lists.jsonl", dayBuf, list.name, list.subtitle))
+         Log("AppendOpenedEventFile", HRESULT_FROM_WIN32(GetLastError()));
+ }
+ 
+@@ -2730,7 +2643,7 @@
+                 djSetTracks_.push_back(tr.path);
+     }
+     if (!dir_.empty())
+-        SetFlagFile(dir_ + L"\\dj_set", setMode_);
++        SetFlagFile(dir_ + L"/dj_set", setMode_);
+     dj_.setActive = setMode_;
+     if (view_.SetDj(dj_))
+         Repaint();
+@@ -2848,7 +2761,7 @@
+ {
+     // The engine finds lyrics in the song's tags or online and lists them in lyrics\index.tsv, where the lyrics view
+     // picks them up; a song that already has them returns at once
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (engine.empty() || path.empty())
+         return;
+     std::wstring command = PythonCommand(L"lyrics.py --song \"" + path + L"\"");
+@@ -2887,7 +2800,7 @@
+     // The intro made ahead for this song: speak it the moment the song begins, so the music never plays first
+     DjLine ready;
+     if (suppressedIntroPath_.empty() &&
+-        ParseDjLine(ReadFileBytes(dir_ + L"\\dj_next.json"), lastLineId_, ready) &&
++        ParseDjLine(ReadFileBytes(dir_ + L"/dj_next.json"), lastLineId_, ready) &&
+         UseReadyIntro(ready, path, FileExists(ready.audio))) {
+         lastLineId_ = ready.id;
+         TriggerDjLine(ready);
+@@ -2896,12 +2809,12 @@
+     // Any other intro already in the stock (the listener skipped faster than dj_next.json could follow): speak it
+     // now, and swallow the engine's copy of the same line when it arrives a moment later
+     if (suppressedIntroPath_.empty() &&
+-        FindReadyIntro(ReadFileBytes(dir_ + L"\\dj_cache\\ready.tsv"), path, ready) && FileExists(ready.audio)) {
++        FindReadyIntro(ReadFileBytes(dir_ + L"/dj_cache/ready.tsv"), path, ready) && FileExists(ready.audio)) {
+         suppressedIntroPath_ = path;
+         TriggerDjLine(ready);
+         return;
+     }
+-    if (ParseDjLine(ReadFileBytes(dir_ + L"\\dj_line.json"), lastLineId_, line)) {
++    if (ParseDjLine(ReadFileBytes(dir_ + L"/dj_line.json"), lastLineId_, line)) {
+         lastLineId_ = line.id;
+         if (!suppressedIntroPath_.empty() && EqualsPathIgnoreCase(line.path, suppressedIntroPath_)) {
+             suppressedIntroPath_.clear();
+@@ -3079,7 +2992,7 @@
+         djProcessPath_.clear();
+         introProcessOwned_ = false;
+     }
+-    std::wstring engine = ReadFirstLine(dir_ + L"\\engine_path.txt");
++    std::wstring engine = ReadFirstLine(dir_ + L"/engine_path.txt");
+     if (engine.empty())
+         return false;
+     std::wstring command = BuildDjCommand(songPath, prevPath);
+@@ -3100,7 +3013,7 @@
+ {
+     if (dir_.empty() || songPath.empty())
+         return;
+-    if (GetFileAttributesW((dir_ + L"\\dj_off").c_str()) != INVALID_FILE_ATTRIBUTES)
++    if (GetFileAttributesW((dir_ + L"/dj_off").c_str()) != INVALID_FILE_ATTRIBUTES)
+         return;
+     if (dj_.enabled && introMachine_.active())
+         return;
+@@ -3332,7 +3245,7 @@
+     }
+ 
+     DjLine existing;
+-    bool haveExisting = ParseDjLine(ReadFileBytes(dir_ + L"\\dj_line.json"), 0, existing);
++    bool haveExisting = ParseDjLine(ReadFileBytes(dir_ + L"/dj_line.json"), 0, existing);
+     introTrackPath_ = djList->tracks[0].path;
+     bool introReady = false;
+     lastLineId_ = DjSeenIdOnStart(haveExisting, existing, introTrackPath_, haveExisting && FileExists(existing.audio), lastLineId_, &introReady);
+@@ -3396,55 +3309,15 @@
+     spectrumTick_ = tick;
+     bool live = window && !IsIconic(window) && view_.SetSpectrum(host_->Spectrum(), seconds);
+     if (live)
+-        DrawVisuals();
+-    if (window && (live || spectrumLive_)) {  // also once more when they have come to rest
+-        HDC dc = GetDC(window);
+-        view_.PaintSpectrum(dc);
+-        ReleaseDC(window, dc);
+-    }
++        view_.DrawTunnel();
++    if (window && (live || spectrumLive_))
++        Repaint();
+     if (live != spectrumLive_) {
+         spectrumLive_ = live;
+         StartDjTimer();
+     }
+ }
+ 
+-// projectM sits beside Midnight.exe in visuals\, with its presets; without it Midnight draws its own picture.
+-void HomeWindow::DrawVisuals()
+-{
+-    int width = 0, height = 0;
+-    unsigned int* pixels = view_.PictureBuffer(width, height);
+-    if (!pixels)
+-        return;
+-    if (!visualsTried_) {
+-        visualsTried_ = true;
+-        wchar_t exe[MAX_PATH]{};
+-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+-        std::wstring folder = exe;
+-        folder = folder.substr(0, folder.find_last_of(L'\\')) + L"\\visuals";
+-        HMODULE dll = LoadLibraryW((folder + L"\\midnight_visuals.dll").c_str());
+-        auto create = dll ? (void* (*)(const wchar_t*))GetProcAddress(dll, "mv_create") : nullptr;
+-        visualsFrame_ = dll ? (decltype(visualsFrame_))GetProcAddress(dll, "mv_frame") : nullptr;
+-        visualsDestroy_ = dll ? (decltype(visualsDestroy_))GetProcAddress(dll, "mv_destroy") : nullptr;
+-        if (create && visualsFrame_ && visualsDestroy_)
+-            visuals_ = create((folder + L"\\presets").c_str());
+-    }
+-    if (!visuals_) {
+-        view_.DrawTunnel();
+-        return;
+-    }
+-    float sound[576 * 2];
+-    int frames = host_->Waveform(sound, 576);
+-    visualsFrame_(visuals_, sound, frames, width, height, pixels);
+-}
+-
+-void HomeWindow::CloseVisuals()
+-{
+-    if (visuals_)
+-        visualsDestroy_(visuals_);
+-    visuals_ = nullptr;
+-    visualsTried_ = false;
+-}
+-
+ void HomeWindow::StopDjTimer()
+ {
+     if (djTimerId_) {
+@@ -3458,7 +3331,7 @@
+     if (dj_.ready || QuestionOpen() || now - readyCheckTick_ < 500)
+         return;
+     readyCheckTick_ = now;
+-    bool marker = GetFileAttributesW((dir_ + L"\\dj_ready").c_str()) != INVALID_FILE_ATTRIBUTES;
++    bool marker = GetFileAttributesW((dir_ + L"/dj_ready").c_str()) != INVALID_FILE_ATTRIBUTES;
+     if (DjReadyNow(voiceExpected_, marker, (now - openTick_) / 1000.0)) {
+         dj_.ready = true;
+         dj_.warming = false;
+@@ -3507,7 +3380,7 @@
+             bool pollNow = now - introPollTick_ >= 100;
+             if (pollNow)
+                 introPollTick_ = now;
+-            if (pollNow && !dir_.empty() && ParseDjLine(ReadFileBytes(dir_ + L"\\dj_line.json"), lastLineId_, line) &&
++            if (pollNow && !dir_.empty() && ParseDjLine(ReadFileBytes(dir_ + L"/dj_line.json"), lastLineId_, line) &&
+                 EqualsPathIgnoreCase(line.path, introTrackPath_)) {
+                 lastLineId_ = line.id;
+                 bool hasWav = !line.audio.empty() && FileExists(line.audio);
+@@ -3541,7 +3414,7 @@
+             djLastPollTick_ = now;
+             if (dj_.enabled && !breakMachine_.active() && !dir_.empty()) {
+                 DjLine line;
+-                if (ParseDjLine(ReadFileBytes(dir_ + L"\\dj_line.json"), lastLineId_, line)) {
++                if (ParseDjLine(ReadFileBytes(dir_ + L"/dj_line.json"), lastLineId_, line)) {
+                     if (!suppressedIntroPath_.empty() && EqualsPathIgnoreCase(line.path, suppressedIntroPath_)) {
+                         lastLineId_ = line.id;
+                         suppressedIntroPath_.clear();

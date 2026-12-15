@@ -1,0 +1,179 @@
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -1,13 +1,9 @@
+-// Midnight as its own Windows app: the window and host services for the Midnight UI.
+-#include "bundle.h"
+-#include "data_dir.h"
++#include "win_window.h"
+ #include "host_api.h"
+ #include "media_controls.h"
+ #include "player.h"
+ 
+-#include <dwmapi.h>
+ #include <shellapi.h>
+-#include <shlobj.h>
+ #include <windowsx.h>
+ 
+ namespace {
+@@ -36,7 +32,7 @@
+         GetWindowPlacement(handle, &place);
+         RECT r{};
+         int maximized = 0;
+-        if (swscanf_s(g_player->window_place.c_str(), L"%ld %ld %ld %ld %d", &r.left, &r.top, &r.right, &r.bottom,
++        if (std::swscanf(g_player->window_place.c_str(), L"%d %d %d %d %d", &r.left, &r.top, &r.right, &r.bottom,
+                       &maximized) == 5 &&
+             r.right - r.left >= 400 && r.bottom - r.top >= 300 && MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
+             place.rcNormalPosition = r;
+@@ -51,9 +47,6 @@
+     void Invalidate() override { InvalidateRect(handle, nullptr, FALSE); }
+ } g_window;
+ 
+-// "Start with Windows" is the usual per-user Run entry
+-const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+-
+ struct Host : midnight::AppHost {
+     std::function<void(midnight::PlayerEvent, int)> eventHandler;
+ 
+@@ -78,7 +71,6 @@
+         s.levelling = g_player->settings.levelling;
+         s.visualizerSync = g_player->settings.visualizerSync;
+         s.bands = g_player->settings.bands;
+-        s.startWithWindows = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+     }
+     void ApplySettings(const SettingsState& s) override
+     {
+@@ -93,16 +85,6 @@
+         g_player->ApplySettings();
+         if (exclusiveChanged)
+             g_player->Save();
+-        SettingsState now;
+-        ReadSettings(now);
+-        if (s.startWithWindows && !now.startWithWindows) {
+-            wchar_t exe[MAX_PATH];
+-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+-            std::wstring command = L"\"" + std::wstring(exe) + L"\"";
+-            RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight", REG_SZ, command.c_str(), (DWORD)(command.size() + 1) * sizeof(wchar_t));
+-        } else if (!s.startWithWindows && now.startWithWindows) {
+-            RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight");
+-        }
+     }
+     std::array<float, 32> Spectrum() override { return g_player->Spectrum(); }
+     int Waveform(float* stereo, int frames) override { return g_player->Waveform(stereo, frames); }
+@@ -113,16 +95,10 @@
+         return ready;
+     }
+ 
+-    // From the player to Midnight, and on to Windows' media controls
+     void DispatchEvent(midnight::PlayerEvent event, int param)
+     {
+         if (eventHandler)
+             eventHandler(event, param);
+-        if (event == midnight::PlayerEvent::StreamStart || event == midnight::PlayerEvent::StreamStartSubtrack ||
+-            event == midnight::PlayerEvent::StateChanged || event == midnight::PlayerEvent::TrackInfoChanged) {
+-            PlaylistEntry* song = g_player->current();
+-            media_controls::Update(song ? g_player->Info(song->path) : TrackItem{}, (int)g_player->State());
+-        }
+     }
+ } g_host;
+ 
+@@ -215,7 +191,9 @@
+         g_player->TagsReady();
+         return 0;
+     case kMediaMessage:
+-        if (wParam == media_controls::kNext)
++        if (!wParam)
++            g_player->TogglePlay();
++        else if (wParam == media_controls::kNext)
+             g_player->Next();
+         else if (wParam == media_controls::kPrevious)
+             g_player->Previous();
+@@ -236,11 +214,14 @@
+         GetWindowPlacement(hwnd, &place);
+         const RECT& r = place.rcNormalPosition;
+         wchar_t text[80];
+-        swprintf_s(text, L"%ld %ld %ld %ld %d", r.left, r.top, r.right, r.bottom, IsZoomed(hwnd) ? 1 : 0);
++        std::swprintf(text, std::size(text), L"%d %d %d %d %d", r.left, r.top, r.right, r.bottom, IsZoomed(hwnd) ? 1 : 0);
+         g_player->window_place = text;
+         if (w.events)
+             w.events->OnDestroyed();
+         w.events = nullptr;
++        Shutdown();
++        g_player->Close();
++        w.handle = nullptr;
+         PostQuitMessage(0);
+         return 0;
+     }
+@@ -250,72 +231,4 @@
+ 
+ }  // namespace
+ 
+-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
+-{
+-    if (HWND running = FindWindowW(kWindowClass, nullptr)) {
+-        if (IsIconic(running))
+-            ShowWindow(running, SW_RESTORE);
+-        SetForegroundWindow(running);
+-        return 0;
+-    }
+-    OleInitialize(nullptr);
+-    SetCurrentProcessExplicitAppUserModelID(L"Midnight.Player");
+-
+-    WNDCLASSEXW wc{sizeof wc};
+-    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+-    wc.lpfnWndProc = WindowProc;
+-    wc.hInstance = instance;
+-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+-    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+-    wc.lpszClassName = kWindowClass;
+-    RegisterClassExW(&wc);
+-
+-    wchar_t exe[MAX_PATH];
+-    std::wstring folder(exe, GetModuleFileNameW(nullptr, exe, MAX_PATH));
+-    UseBundledTools(folder.substr(0, folder.find_last_of(L'\\')), RoamingFolder());
+-
+-    SetEnvironmentVariableW(L"MIDNIGHT_DIR", DataDirectory().c_str());  // the engine started from here uses the same folder
+-    Player player(DataDirectory());
+-    g_player = &player;
+-    HWND hwnd = CreateWindowExW(0, kWindowClass, L"Midnight", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1180, 780,
+-                                nullptr, nullptr, instance, nullptr);
+-    if (!hwnd)
+-        return 1;
+-    g_window.handle = hwnd;
+-    BOOL dark = TRUE;
+-    COLORREF caption = RGB(8, 13, 31);  // Ink, the window's own ground colour
+-    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+-    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
+-
+-    player.onEvent = [](midnight::PlayerEvent event, int param) { g_host.DispatchEvent(event, param); };
+-    if (!player.Open(hwnd, wcsstr(arguments, L"--silent") != nullptr))
+-        MessageBoxW(hwnd, L"Midnight could not open a sound output. Check that your speakers or headphones are on, then "
+-                          L"pick them in Midnight's device list.", L"Midnight", MB_ICONWARNING);
+-    media_controls::Open(hwnd, kMediaMessage);
+-
+-    // Without this file nothing reads the songs: no covers, no mixes, and no error either
+-    if (GetFileAttributesW((DataDirectory() + L"\\engine_path.txt").c_str()) == INVALID_FILE_ATTRIBUTES)
+-        MessageBoxW(hwnd, L"Midnight can't read your songs from here, so covers and mixes will be missing.\n\nRun "
+-                          L"MidnightSetup.exe, or unzip the whole portable copy into a folder you can save to.", L"Midnight",
+-                    MB_ICONWARNING);
+-
+-    if (!StartMidnight(&g_host)) {
+-        MessageBoxW(hwnd, L"Midnight could not start.", L"Midnight", MB_ICONERROR);
+-        return 1;
+-    }
+-    g_started = true;
+-    OpenMidnight();
+-    if (!IsWindowVisible(hwnd))
+-        DestroyWindow(hwnd);
+-
+-    MSG message;
+-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+-        TranslateMessage(&message);
+-        DispatchMessageW(&message);
+-    }
+-    Shutdown();
+-    media_controls::Close();
+-    player.Close();
+-    OleUninitialize();
+-    return 0;
+-}
++#include "host.inc"

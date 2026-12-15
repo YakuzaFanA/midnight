@@ -1,0 +1,216 @@
+--- a/plugin/ui_files.cpp
++++ b/plugin/ui_files.cpp
+@@ -8,25 +8,15 @@
+ #include <set>
+ #include <sstream>
+ 
++#include <QDir>
++#include <QSaveFile>
++
+ // The new file is on the disk before it takes the old one's place, so a power cut leaves one of the two whole.
+ bool AtomicWriteBytes(const std::wstring& path, const std::string& data)
+ {
+-    std::wstring tmp = path + L".tmp";
+-    HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+-    if (file == INVALID_HANDLE_VALUE)
+-        return false;
+-    DWORD written = 0;
+-    bool ok = WriteFile(file, data.data(), (DWORD)data.size(), &written, nullptr) && written == data.size() && FlushFileBuffers(file);
+-    CloseHandle(file);
+-    if (!ok)
+-        return false;
+-    for (int retries = 0; !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); ++retries) {
+-        const DWORD error = GetLastError();
+-        if (retries == 20 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
+-            return false;
+-        Sleep(50);
+-    }
+-    return true;
++    QSaveFile file(QString::fromStdWString(path));
++    return file.open(QIODevice::WriteOnly) &&
++           file.write(data.data(), data.size()) == static_cast<qint64>(data.size()) && file.commit();
+ }
+ 
+ bool AppendPlayLine(HANDLE file, const std::string& text, decltype(&WriteFile) write)
+@@ -42,6 +32,14 @@
+ 
+ namespace {
+ 
++std::wstring ResolveDataPath(const std::wstring& file, const std::wstring& value)
++{
++    if (value.empty())
++        return {};
++    const auto folder = QFileInfo(QString::fromStdWString(file)).absoluteDir();
++    return QDir::cleanPath(folder.absoluteFilePath(QString::fromStdWString(value))).toStdWString();
++}
++
+ void AppendSerializedTracks(std::ostringstream& out, const std::vector<TrackItem>& tracks)
+ {
+     for (const TrackItem& tr : tracks) {
+@@ -55,29 +53,22 @@
+ 
+ void CollectAudioRecursive(const std::wstring& dir, std::vector<std::wstring>& out)
+ {
+-    std::wstring pattern = dir;
+-    if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/')
+-        pattern += L'\\';
+-    std::wstring base = pattern;
+-    pattern += L'*';
+-
+-    WIN32_FIND_DATAW fd{};
+-    HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
+-    if (find == INVALID_HANDLE_VALUE)
+-        return;
+-
+     std::vector<std::wstring> files;
+     std::vector<std::wstring> subdirs;
+-    do {
+-        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+-            continue;
+-        std::wstring full = base + fd.cFileName;
+-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+-            subdirs.push_back(std::move(full));
+-        else if (IsSupportedAudioFile(full))
++    std::error_code error;
++    std::filesystem::directory_iterator iter(Utf8(dir), error), end;
++    for (; !error && iter != end; iter.increment(error)) {
++        const auto& entry = *iter;
++        std::wstring full = FromUtf8(entry.path().string());
++        std::error_code status;
++        if (entry.is_directory(status)) {
++            if (!entry.is_symlink(status))
++                subdirs.push_back(std::move(full));
++        } else if (entry.is_regular_file(status) && IsSupportedAudioFile(full)) {
+             files.push_back(std::move(full));
+-    } while (FindNextFileW(find, &fd));
+-    FindClose(find);
++        }
++    }
++
+ 
+     auto ciLess = [](const std::wstring& a, const std::wstring& b) {
+         return CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_LESS_THAN;
+@@ -114,12 +105,21 @@
+ 
+ bool LoadHomeFile(const std::wstring& path, Library& out)
+ {
+-    std::ifstream file(path, std::ios::binary);
++    std::ifstream file(Utf8(path), std::ios::binary);
+     if (!file)
+         return false;
+     std::stringstream buffer;
+     buffer << file.rdbuf();
+-    return ParseHome(buffer.str(), out);
++    if (!ParseHome(buffer.str(), out))
++        return false;
++    for (auto& list : out.lists) {
++        list.cover = ResolveDataPath(path, list.cover);
++        for (auto& track : list.tracks) {
++            track.path = ResolveDataPath(path, track.path);
++            track.art = ResolveDataPath(path, track.art);
++        }
++    }
++    return true;
+ }
+ 
+ std::map<std::wstring, std::wstring> LoadArtistMerges(const std::wstring& path)
+@@ -209,20 +209,10 @@
+ {
+     if (path.empty())
+         return {};
+-    std::wstring full = path;
+-    std::replace(full.begin(), full.end(), L'/', L'\\');
+-    DWORD length = GetFullPathNameW(full.c_str(), 0, nullptr, nullptr);
+-    if (length) {
+-        std::wstring absolute(length, L'\0');
+-        DWORD written = GetFullPathNameW(full.c_str(), length, absolute.data(), nullptr);
+-        if (written && written < length) {
+-            absolute.resize(written);
+-            full = std::move(absolute);
+-        }
+-    }
+-    while (full.size() > 3 && full.back() == L'\\')
+-        full.pop_back();
+-    return Lower(full);
++    std::error_code error;
++    const auto absolute = std::filesystem::absolute(Utf8(path), error);
++    return error ? path : FromUtf8(absolute.lexically_normal().string());
++
+ }
+ 
+ std::vector<std::wstring> CollectAudioFilesFromPaths(const std::vector<std::wstring>& paths)
+@@ -278,12 +268,16 @@
+ 
+ bool LoadLikesFile(const std::wstring& path, std::vector<std::wstring>& out)
+ {
+-    std::ifstream file(path, std::ios::binary);
++    std::ifstream file(Utf8(path), std::ios::binary);
+     if (!file)
+         return false;
+     std::stringstream buffer;
+     buffer << file.rdbuf();
+-    return ParseLikes(buffer.str(), out);
++    if (!ParseLikes(buffer.str(), out))
++        return false;
++    for (auto& value : out)
++        value = ResolveDataPath(path, value);
++    return true;
+ }
+ 
+ std::string SerializeLikes(const std::vector<std::wstring>& likes)
+@@ -313,7 +307,7 @@
+ bool AppendLikeEventFile(const std::wstring& jsonlPath, const std::wstring& songPath, int rating, long long at)
+ {
+     std::string line = FormatLikeEvent(songPath, rating, at);
+-    std::ofstream file(jsonlPath, std::ios::app | std::ios::binary);
++    std::ofstream file(Utf8(jsonlPath), std::ios::app | std::ios::binary);
+     if (!file)
+         return false;
+     file.write(line.data(), (std::streamsize)line.size());
+@@ -331,7 +325,7 @@
+ bool AppendOpenedEventFile(const std::wstring& jsonlPath, const std::wstring& day, const std::wstring& name, const std::wstring& subtitle)
+ {
+     std::string line = FormatOpenedEvent(day, name, subtitle);
+-    std::ofstream file(jsonlPath, std::ios::app | std::ios::binary);
++    std::ofstream file(Utf8(jsonlPath), std::ios::app | std::ios::binary);
+     if (!file)
+         return false;
+     file.write(line.data(), (std::streamsize)line.size());
+@@ -363,12 +357,16 @@
+ 
+ bool LoadMusicDirsFile(const std::wstring& path, std::vector<std::wstring>& out)
+ {
+-    std::ifstream file(path, std::ios::binary);
++    std::ifstream file(Utf8(path), std::ios::binary);
+     if (!file)
+         return false;
+     std::stringstream buffer;
+     buffer << file.rdbuf();
+-    return ParseMusicDirs(buffer.str(), out);
++    if (!ParseMusicDirs(buffer.str(), out))
++        return false;
++    for (auto& value : out)
++        value = ResolveDataPath(path, value);
++    return true;
+ }
+ 
+ std::string SerializeMusicDirs(const std::vector<std::wstring>& dirs)
+@@ -449,12 +447,16 @@
+ 
+ bool LoadLyricsOffsetsFile(const std::wstring& path, std::vector<std::pair<std::wstring, double>>& out)
+ {
+-    std::ifstream file(path, std::ios::binary);
++    std::ifstream file(Utf8(path), std::ios::binary);
+     if (!file)
+         return false;
+     std::stringstream buffer;
+     buffer << file.rdbuf();
+-    return ParseLyricsOffsets(buffer.str(), out);
++    if (!ParseLyricsOffsets(buffer.str(), out))
++        return false;
++    for (auto& entry : out)
++        entry.first = ResolveDataPath(path, entry.first);
++    return true;
+ }
+ 
+ std::string SerializeLyricsOffsets(const std::vector<std::pair<std::wstring, double>>& offsets)

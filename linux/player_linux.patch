@@ -1,0 +1,163 @@
+--- a/app/player.cpp
++++ b/app/player.cpp
+@@ -1,10 +1,10 @@
+ #include "ui_text.h"
+ #include "player.h"
+ 
+-#include <propkey.h>
+-#include <propsys.h>
+-#include <propvarutil.h>
+-#include <shobjidl.h>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QProcess>
++#include <QStandardPaths>
+ 
+ #include <algorithm>
+ #include <cerrno>
+@@ -14,65 +14,42 @@
+ 
+ namespace {
+ 
+-const wchar_t kOutputPrefix[] = L"WASAPI: ";
+-const wchar_t kDefaultOutput[] = L"Windows Default";
++const wchar_t kOutputPrefix[] = L"Qt: ";
++const wchar_t kDefaultOutput[] = L"Default";
+ 
+-std::wstring Key(std::wstring path)
++std::wstring Key(const std::wstring& path)
+ {
+-    CharLowerBuffW(&path[0], (DWORD)path.size());
+-    return path;
++    return MusicPathKey(path);
+ }
+ 
+-// The song's own tags, as Windows reads them. Only fills what is still empty.
+ void ReadTags(TrackItem& track)
+ {
+-    IPropertyStore* store = nullptr;
+-    if (FAILED(SHGetPropertyStoreFromParsingName(track.path.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store))))
++    const QString executable = QStandardPaths::findExecutable("ffprobe");
++    if (executable.isEmpty())
+         return;
+-    auto text = [&](const PROPERTYKEY& key, std::wstring& out) {
+-        PROPVARIANT value;
+-        PropVariantInit(&value);
+-        PWSTR read = nullptr;
+-        if (out.empty() && SUCCEEDED(store->GetValue(key, &value)) && value.vt != VT_EMPTY &&
+-            SUCCEEDED(PropVariantToStringAlloc(value, &read))) {
+-            out = read;
+-            CoTaskMemFree(read);
+-        }
+-        PropVariantClear(&value);
+-    };
+-    std::wstring bpm;
+-    text(PKEY_Title, track.title);
+-    text(PKEY_Music_Artist, track.artist);
+-    text(PKEY_Music_AlbumTitle, track.album);
+-    text(PKEY_Music_Genre, track.genre);
+-    text(PKEY_Music_BeatsPerMinute, bpm);
+-    if (track.bpm <= 0)
+-        track.bpm = _wtoi(bpm.c_str());
+-    PROPVARIANT number;
+-    PropVariantInit(&number);
+-    ULONG trackNumber = 0;
+-    if (SUCCEEDED(store->GetValue(PKEY_Music_TrackNumber, &number)) &&
+-        SUCCEEDED(PropVariantToUInt32(number, &trackNumber)))
+-        track.trackNumber = trackNumber;
+-    PropVariantClear(&number);
+-    std::wstring disc;
+-    text(PKEY_Music_PartOfSet, disc);
+-    const auto start = disc.find_first_not_of(L" \t");
+-    if (start != std::wstring::npos && disc[start] >= L'0' && disc[start] <= L'9') {
+-        wchar_t* end = nullptr;
+-        errno = 0;
+-        const auto parsed = std::wcstoul(disc.c_str() + start, &end, 10);
+-        if (errno != ERANGE && (!*end || *end == L'/'))
+-            track.discNumber = parsed;
+-    }
+-    PROPVARIANT length;
+-    PropVariantInit(&length);
+-    ULONGLONG ticks = 0;
+-    if (track.duration <= 0 && SUCCEEDED(store->GetValue(PKEY_Media_Duration, &length)) &&
+-        SUCCEEDED(PropVariantToUInt64(length, &ticks)))
+-        track.duration = (int)(ticks / 10000000);
+-    PropVariantClear(&length);
+-    store->Release();
++    QProcess probe;
++    probe.start(executable, {"-v", "error", "-show_entries",
++        "format=duration:format_tags=title,artist,album,genre,bpm,TBPM,track,disc", "-of", "json",
++        QFileInfo(QString::fromStdWString(track.path)).absoluteFilePath()});
++    if (!probe.waitForFinished(2000) || probe.exitCode() != 0)
++        return;
++    const auto format = QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("format").toObject();
++    const auto tags = format.value("tags").toObject();
++    for (auto it = tags.begin(); it != tags.end(); ++it) {
++        const auto key = it.key().toLower();
++        const auto value = it.value().toString();
++        if (value.isEmpty())
++            continue;
++        if (key == "track") track.trackNumber = value.section('/', 0, 0).toUInt();
++        if (key == "disc") track.discNumber = value.section('/', 0, 0).toUInt();
++        if (key == "title" && track.title.empty()) track.title = value.toStdWString();
++        if (key == "artist" && track.artist.empty()) track.artist = value.toStdWString();
++        if (key == "album" && track.album.empty()) track.album = value.toStdWString();
++        if (key == "genre" && track.genre.empty()) track.genre = value.toStdWString();
++        if ((key == "bpm" || key == "tbpm") && track.bpm <= 0) track.bpm = value.toInt();
++    }
++    if (track.duration <= 0)
++        track.duration = int(format.value("duration").toString().toDouble());
+ }
+ 
+ }  // namespace
+@@ -307,7 +284,7 @@
+ {
+     // The engine's library has cleaned-up tags; the file's own tags fill the rest
+     WIN32_FILE_ATTRIBUTE_DATA file{};
+-    std::wstring home = dir_ + L"\\home.tsv";
++    std::wstring home = dir_ + L"/home.tsv";
+     if (GetFileAttributesExW(home.c_str(), GetFileExInfoStandard, &file) &&
+         CompareFileTime(&file.ftLastWriteTime, &libraryTime_) != 0) {
+         libraryTime_ = file.ftLastWriteTime;
+@@ -352,7 +329,6 @@
+ 
+ void Player::ReadPendingTags(HWND window)
+ {
+-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+     std::unique_lock<std::mutex> lock(tagsMutex_);
+     while (true) {
+         tagsChanged_.wait(lock, [this] { return stopTags_ || !pendingTags_.empty(); });
+@@ -362,8 +338,7 @@
+         tags.path = std::move(pendingTags_.front());
+         pendingTags_.pop_front();
+         lock.unlock();
+-        if (SUCCEEDED(com))
+-            readTags_(tags);
++        readTags_(tags);
+         const auto key = Key(tags.path);
+         lock.lock();
+         fileTags_[key] = std::move(tags);
+@@ -371,8 +346,6 @@
+             PostMessageW(window, kTagsReadyMessage, 0, 0);
+     }
+     lock.unlock();
+-    if (SUCCEEDED(com))
+-        CoUninitialize();
+ }
+ 
+ void Player::TagsReady()
+@@ -755,12 +728,12 @@
+         for (const auto& item : list->items)
+             out << "song\t" << item->order << '\t' << Utf8(item->path) << "\n";
+     }
+-    AtomicWriteBytes(dir_ + L"\\app_state.tsv", out.str());
++    AtomicWriteBytes(dir_ + L"/app_state.tsv", out.str());
+ }
+ 
+ void Player::Load()
+ {
+-    std::istringstream in(ReadFileBytes(dir_ + L"\\app_state.tsv"));
++    std::istringstream in(ReadFileBytes(dir_ + L"/app_state.tsv"));
+     std::string line;
+     Playlist* list = nullptr;
+     int index = -1;

@@ -1,0 +1,38 @@
+--- a/plugin/plugin.cpp
++++ b/plugin/plugin.cpp
+@@ -1,6 +1,6 @@
+ #define NOMINMAX
+ #include <windows.h>
+-#include <shlobj.h>
++#include <QString>
+ #include <cmath>
+ #include <ctime>
+ #include <fstream>
+@@ -9,7 +9,6 @@
+ #include <string>
+ 
+ #include "ui_text.h"
+-#include "data_dir.h"
+ #include "heard_time.h"
+ #include "host_api.h"
+ #include "ui_host.h"
+@@ -36,9 +35,7 @@
+             Finalize();
+             return false;
+         }
+-        directory_ = DataDirectory();
+-        if (!directory_.empty())
+-            SHCreateDirectoryExW(nullptr, directory_.c_str(), nullptr);
++        directory_ = qEnvironmentVariable("MIDNIGHT_DIR").toStdWString();
+         if (!window_.Install(host, directory_)) {
+             Finalize();
+             return false;
+@@ -154,7 +151,7 @@
+              << ",\"listened\":" << played << "}\n";
+         std::string text = line.str();
+         // Append access: phone sync can be adding its plays at the same moment, and neither may overwrite the other
+-        HANDLE file = CreateFileW((directory_ + L"\\plays.jsonl").c_str(), FILE_APPEND_DATA,
++        HANDLE file = CreateFileW((directory_ + L"/plays.jsonl").c_str(), FILE_APPEND_DATA,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+         if (file == INVALID_HANDLE_VALUE)

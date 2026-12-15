@@ -1,0 +1,61 @@
+--- a/plugin/ui_view.h
++++ b/plugin/ui_view.h
+@@ -2,7 +2,7 @@
+ #ifndef NOMINMAX
+ #define NOMINMAX
+ #endif
+-#include <windows.h>
++#include "win_process.h"
+ 
+ #include <cmath>
+ #include <memory>
+@@ -14,6 +14,8 @@
+ #include <utility>
+ #include <vector>
+ 
++namespace Gdiplus { class Graphics; }
++
+ struct TrackItem {
+     std::wstring path, title, artist, genre, art;
+     int bpm = 0;
+@@ -598,6 +600,20 @@
+     const RECT& scrobble_login_rect() const { return scrobble_login_rect_; }
+     const RECT& scrobble_toggle_rect() const { return scrobble_toggle_rect_; }
+     const RECT& scrobble_note_rect() const { return scrobble_note_rect_; }
++    RECT SongRowForTest(const std::wstring& path) const
++    {
++        for (const auto& row : row_hits_)
++            if (row.item.path == path)
++                return row.rect;
++        return {};
++    }
++    RECT PlaylistRowForTest(int index) const
++    {
++        for (const auto& row : sidebar_list_hits_)
++            if (row.list == index)
++                return row.rect;
++        return {};
++    }
+     bool search_focused() const { return search_focused_; }  // typing goes to the search box only after a click on it
+     // Adds the song under the mouse to the queue, or else the selected one
+     bool QueueSong(Action* action);
+@@ -737,9 +753,7 @@
+     // Takes the sound heard now; the bars jump up with it and sink back. True while they move.
+     // seconds is the time since the last call, so the bars sink at the same speed however often they are updated.
+     bool SetSpectrum(const Spectrum& levels, double seconds = 1.0 / 30);
+-    // Draws only the bars, over the picture Paint made, so they can move without drawing everything again
+-    void PaintSpectrum(HDC dc) const;
+-    // Where to draw the Visualizer page's picture, rows bottom first; null on any other page. PaintSpectrum shows it.
++    // Where to draw the Visualizer page's picture, rows bottom first; null on any other page.
+     uint32_t* PictureBuffer(int& width, int& height);
+     // Draws Midnight's own picture there: a tunnel of rings that turns, changes colour and kicks on the song's beat.
+     void DrawTunnel();
+@@ -1301,7 +1315,7 @@
+     std::vector<RECT> track_row_rects_;
+     std::vector<RECT> track_heart_rects_;
+     std::vector<RECT> queued_mark_rects_;
+-    void DrawSpectrum(HDC dc, int which) const;
++    void DrawSpectrum(Gdiplus::Graphics& graphics, int which) const;
+     std::vector<uint32_t> picture_;  // the Visualizer page's picture
+     int picture_width_ = 0, picture_height_ = 0;
+     double beat_ = 0.0;        // seconds the Visualizer has been drawn, for its slow turn

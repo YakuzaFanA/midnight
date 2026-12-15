@@ -1,0 +1,282 @@
+--- a/plugin/ui_view.cpp
++++ b/plugin/ui_view.cpp
+@@ -278,12 +278,12 @@
+ 
+ bool EqualsPathIgnoreCase(const std::wstring& a, const std::wstring& b)
+ {
+-    return EqualsIgnoreCase(a, b);
++    return a == b || (!a.empty() && !b.empty() && MusicPathKey(a) == MusicPathKey(b));
+ }
+ 
+ std::string ReadFileBytes(const std::wstring& path)
+ {
+-    std::ifstream file(path, std::ios::binary);
++    std::ifstream file(Utf8(path), std::ios::binary);
+     if (!file)
+         return {};
+     std::stringstream buffer;
+@@ -479,32 +479,6 @@
+ bool View::animations_enabled = true;
+ ULONGLONG (*View::clock)() = RealClock;
+ 
+-struct View::MiniPlayerBuffer {
+-    MiniPlayerBuffer(HDC dc, int width, int height) : width(width), height(height), memory(CreateCompatibleDC(dc))
+-    {
+-        if (!memory)
+-            return;
+-        BITMAPINFO info{};
+-        info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+-        dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+-        ready = dib && bits && SelectObject(memory, dib);
+-    }
+-
+-    ~MiniPlayerBuffer()
+-    {
+-        if (memory)
+-            DeleteDC(memory);
+-        if (dib)
+-            DeleteObject(dib);
+-    }
+-
+-    int width, height;
+-    HDC memory;
+-    HBITMAP dib = nullptr;
+-    void* bits = nullptr;
+-    bool ready = false;
+-};
+-
+ void View::SetMiniPlayerOpen(bool open)
+ {
+     mini_player_open_ = open;
+@@ -516,23 +490,11 @@
+ {
+     if (!dc || width <= 0 || height <= 0)
+         return;
+-    auto& buffer = mini_player_buffer_;
+-    if (!buffer || buffer.use_count() > 1 || buffer->width != width || buffer->height != height) {
+-        buffer = std::make_shared<MiniPlayerBuffer>(dc, width, height);
+-        if (!buffer->ready) {
+-            buffer.reset();
+-            return;
+-        }
+-    }
+-    {
+-        Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB, (BYTE*)buffer->bits);
+-        Graphics g(&bitmap);
+-        g.SetSmoothingMode(SmoothingModeAntiAlias);
+-        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+-        Painter p{*this, g, theme, width, height};
+-        p.MiniPlayer(mouse);
+-    }
+-    BitBlt(dc, 0, 0, width, height, buffer->memory, 0, 0, SRCCOPY);
++    Graphics g(dc);
++    g.SetSmoothingMode(SmoothingModeAntiAlias);
++    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
++    Painter p{*this, g, theme, width, height};
++    p.MiniPlayer(mouse);
+ }
+ 
+ Action View::MiniPlayerHit(POINT point) const
+@@ -617,25 +579,7 @@
+     if (rpOpen && connect_open())
+         LayoutConnectItems();
+ 
+-    // The frame is drawn into a DIB and copied with GDI's BitBlt: unlike a GDI+ DrawImage, BitBlt follows the scale
+-    // Windows puts on the canvas at 125% or 150% display scaling, so the picture lines up with the mouse positions
+-    // (they were off-centre with GDI+)
+-    BITMAPINFO info{};
+-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+-    void* bits = nullptr;
+-    HDC memory = CreateCompatibleDC(dc);
+-    HBITMAP dib = memory ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+-    if (!dib || !bits) {
+-        if (dib)
+-            DeleteObject(dib);
+-        if (memory)
+-            DeleteDC(memory);
+-        return;
+-    }
+-    HGDIOBJ previous = SelectObject(memory, dib);
+-    {
+-    Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+-    Graphics g(&bitmap);
++    Graphics g(dc);
+     g.SetSmoothingMode(SmoothingModeAntiAlias);
+     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+     g.Clear(Col(theme.bg));
+@@ -772,9 +716,8 @@
+     }
+ 
+     p.NowPlayingBar();
+-    g.Flush(FlushIntentionSync);
+     for (int i = 0; i < 3; ++i)
+-        DrawSpectrum(memory, i);
++        DrawSpectrum(g, i);
+ 
+     if (menu_.open) {
+         LayoutMenu();
+@@ -784,10 +727,4 @@
+         LayoutSleepMenu();
+         p.SleepMenu();
+     }
+-
+-    }
+-    BitBlt(dc, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+-    SelectObject(memory, previous);
+-    DeleteObject(dib);
+-    DeleteDC(memory);
+ }
+--- a/plugin/ui_components.cpp
++++ b/plugin/ui_components.cpp
+@@ -47,13 +47,16 @@
+         wchar_t exe[MAX_PATH];
+         DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+         std::wstring dir(exe, n);
+-        size_t slash = dir.find_last_of(L'\\');
++        size_t slash = dir.find_last_of(L'/');
+         if (!n || slash == std::wstring::npos)
+             return false;
+         dir.resize(slash + 1);
+         INT count = 0;
+-        return fonts.AddFontFile((dir + L"fonts\\Figtree-Regular.ttf").c_str()) == Ok &&
+-               fonts.AddFontFile((dir + L"fonts\\Figtree-Bold.ttf").c_str()) == Ok &&
++        auto load = [&](const wchar_t* name) {
++            return fonts.AddFontFile((dir + L"fonts/" + name).c_str()) == Ok ||
++                   fonts.AddFontFile((dir + L"../share/midnight/fonts/" + name).c_str()) == Ok;
++        };
++        return load(L"Figtree-Regular.ttf") && load(L"Figtree-Bold.ttf") &&
+                fonts.GetFamilies(1, &figtree, &count) == Ok && count == 1;
+     }();
+     return loaded ? figtree : fallback;
+--- a/plugin/ui_dj.cpp
++++ b/plugin/ui_dj.cpp
+@@ -161,6 +161,8 @@
+ 
+ }  // namespace
+ 
++static void AppendQuotedArg(std::wstring& cmd, const std::wstring& arg);
++
+ std::wstring VoiceServerCommand(const std::wstring& engineDir, bool (*exists)(const std::wstring&))
+ {
+     if (engineDir.empty())
+@@ -170,10 +172,15 @@
+         {L".venv-voxcpm", L"voxcpm_server.py"}, {L".venv-cb", L"turbo_server.py"}, {L".venv-csm", L"sesame_server.py"}};
+     for (const auto& voice : voices)
+     {
+-        std::wstring python = engineDir + L"\\..\\tts-local\\" + voice[0] + L"\\Scripts\\python.exe";
+-        std::wstring script = engineDir + L"\\" + voice[1];
+-        if (exists(python) && exists(script))
+-            return L"\"" + python + L"\" \"" + script + L"\"";
++        std::wstring python = engineDir + L"/../tts-local/" + voice[0] + L"/bin/python";
++        std::wstring script = engineDir + L"/" + voice[1];
++        if (exists(python) && exists(script)) {
++            std::wstring command;
++            AppendQuotedArg(command, python);
++            command += L' ';
++            AppendQuotedArg(command, script);
++            return command;
++        }
+     }
+     return L"";
+ }
+--- a/plugin/ui_lyrics.cpp
++++ b/plugin/ui_lyrics.cpp
+@@ -243,7 +243,7 @@
+             return true;
+     }
+     if (!dataDir.empty()) {
+-        std::wstring indexPath = dataDir + L"\\lyrics\\index.tsv";
++        std::wstring indexPath = dataDir + L"/lyrics/index.tsv";
+         std::string tsv = ReadFileBytes(indexPath);
+         if (!tsv.empty()) {
+             size_t startPos = 0;
+@@ -263,10 +263,10 @@
+                 if (!FileExistsLocal(rowFile)) {
+                     bool isRelative = rowFile.find(L':') == std::wstring::npos && rowFile[0] != L'\\' && rowFile[0] != L'/';
+                     if (isRelative)
+-                        rowFile = dataDir + L"\\lyrics\\" + rowFile;
++                        rowFile = dataDir + L"/lyrics/" + rowFile;
+                     else if (!FileExistsLocal(rowFile)) {  // the data folder moved: same file name, current folder
+                         size_t slash = rowFile.find_last_of(L"\\/");
+-                        rowFile = dataDir + L"\\lyrics\\" + rowFile.substr(slash + 1);
++                        rowFile = dataDir + L"/lyrics/" + rowFile.substr(slash + 1);
+                     }
+                 }
+                 if (!FileExistsLocal(rowFile))
+--- a/plugin/ui_visualizer.cpp
++++ b/plugin/ui_visualizer.cpp
+@@ -123,29 +123,24 @@
+     return std::min(1.0f, gain * shown);
+ }
+ 
+-void View::DrawSpectrum(HDC dc, int which) const
++void View::DrawSpectrum(Graphics& graphics, int which) const
+ {
+     const RECT& rc = spectrum_rects_[which];
+     if (IsRectEmpty(&rc))
+         return;
+-    int width = rc.right - rc.left, height = rc.bottom - rc.top;
+     if (which == 2) {
+-        if (picture_.empty())
+-            return;  // nothing has played yet: the black card stays
+-        BITMAPINFO info{};
+-        info.bmiHeader = {sizeof(BITMAPINFOHEADER), picture_width_, picture_height_, 1, 32, BI_RGB};  // rows bottom first
+-        SetStretchBltMode(dc, COLORONCOLOR);
+-        StretchDIBits(dc, rc.left, rc.top, width, height, 0, 0, picture_width_, picture_height_, picture_.data(), &info,
+-                      DIB_RGB_COLORS, SRCCOPY);
++        if (!picture_.empty())
++            graphics.DrawBottomUpRgb(rc, picture_.data(), picture_width_, picture_height_);
+         return;
+     }
++    const auto saved = graphics.Save();
++    graphics.ExcludeClip(seek_thumb_rect_);
++    const int width = rc.right - rc.left, height = rc.bottom - rc.top;
+     const int bars = 8, group = 4, gap = 2;
+-    HDC memory = CreateCompatibleDC(dc);
+-    HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
+-    HGDIOBJ previous = SelectObject(memory, bitmap);
+     auto fill = [&](const RECT& r, Rgb color) {
+-        SetDCBrushColor(memory, RGB(color.r, color.g, color.b));
+-        FillRect(memory, &r, (HBRUSH)GetStockObject(DC_BRUSH));
++        SolidBrush brush(Col(color));
++        graphics.FillRectangle(&brush, float(rc.left + r.left), float(rc.top + r.top),
++                               float(r.right - r.left), float(r.bottom - r.top));
+     };
+     fill({0, 0, width, height}, theme.bg);
+     // Music rarely drives a band to the top: stretch what each bar hears so its own loudest recent hit fills it
+@@ -167,34 +162,7 @@
+         if (capTop < top - 1)
+             fill({left, capTop, right, capTop + 1}, theme.text);
+     }
+-    int saved = SaveDC(dc);
+-    ExcludeClipRect(dc, seek_thumb_rect_.left, seek_thumb_rect_.top, seek_thumb_rect_.right, seek_thumb_rect_.bottom);
+-    BitBlt(dc, rc.left, rc.top, width, height, memory, 0, 0, SRCCOPY);
+-    RestoreDC(dc, saved);
+-    SelectObject(memory, previous);
+-    DeleteObject(bitmap);
+-    DeleteDC(memory);
+-}
+-
+-void View::PaintSpectrum(HDC dc) const
+-{
+-    if (Animating())
+-        return;  // a page is moving: the next full picture has them
+-    int saved = SaveDC(dc);
+-    // The bars keep moving under an open menu: draw around it and its shadow
+-    auto keep = [&](RECT r) {
+-        InflateRect(&r, 24, 24);
+-        ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+-    };
+-    if (menu_.open)
+-        keep(menu_.mainRect);
+-    if (menu_.open && menu_.submenuOpen)
+-        keep(menu_.subRect);
+-    if (sleep_menu_open_)
+-        keep(sleep_menu_rect_);
+-    for (int i = 0; i < 3; ++i)
+-        DrawSpectrum(dc, i);
+-    RestoreDC(dc, saved);
++    graphics.Restore(saved);
+ }
+ 
+ void Painter::VisualizerPage()

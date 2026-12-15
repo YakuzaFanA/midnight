@@ -1,0 +1,104 @@
+--- a/plugin/album_names.cpp
++++ b/plugin/album_names.cpp
+@@ -1,55 +1,23 @@
+ #include "album_names.h"
+ 
+-#include <windows.h>
+-#define UCHAR_TYPE wchar_t
+-#include <icu.h>
+-
+-#include <memory>
+-
+-#pragma comment(lib, "icu.lib")
++#include <QRegularExpression>
++#include <QString>
+ 
+ namespace {
+ 
+-template <class Transform>
+-std::wstring TransformName(const std::wstring& name, Transform transform)
+-{
+-    UErrorCode status = U_ZERO_ERROR;
+-    std::wstring result(name.size(), L'\0');
+-    int32_t length = transform(result.data(), static_cast<int32_t>(result.size()), &status);
+-    if (status == U_BUFFER_OVERFLOW_ERROR) {
+-        result.resize(length);
+-        status = U_ZERO_ERROR;
+-        length = transform(result.data(), length, &status);
+-    }
+-    if (U_FAILURE(status))
+-        return name;
+-    result.resize(length);
+-    return result;
+-}
+-
+ std::wstring NormalizeName(const std::wstring& name)
+ {
+-    UErrorCode status = U_ZERO_ERROR;
+-    const UNormalizer2* nfkc = unorm2_getNFKCInstance(&status);
+-    if (U_FAILURE(status))
+-        return name;
+-    return TransformName(name, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
+-        return unorm2_normalize(nfkc, name.data(), static_cast<int32_t>(name.size()), out, capacity, error);
+-    });
++    return QString::fromStdWString(name).normalized(QString::NormalizationForm_KC).toStdWString();
+ }
+ 
+ bool IsNameSpace(wchar_t ch)
+ {
+-    return u_isUWhiteSpace(ch) || (ch >= 0x1c && ch <= 0x1f);
++    return QChar::isSpace(ch) || (ch >= 0x1c && ch <= 0x1f);
+ }
+ 
+ std::wstring LowerName(const std::wstring& name)
+ {
+-    if (name.empty())
+-        return {};
+-    return TransformName(name, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
+-        return u_strToLower(out, capacity, name.data(), static_cast<int32_t>(name.size()), "", error);
+-    });
++    return QString::fromStdWString(name).toLower().toStdWString();
+ }
+ 
+ std::wstring FoldName(const std::wstring& name)
+@@ -70,15 +38,6 @@
+     return LowerName(joined);
+ }
+ 
+-URegularExpression* ReleaseNotePattern()
+-{
+-    // Match engine/names.py, including Python's whitespace and year boundaries.
+-    static constexpr wchar_t pattern[] =
+-        LR"([\p{White_Space}\x1c-\x1f]*[(\[][^)\]]*?(?:remaster|deluxe|expanded|ann[i\u0130\u0131]versary|ed[i\u0130\u0131]t[i\u0130\u0131]on|bonus|mono|stereo|(?<![\p{L}\p{N}_])(?:19|20)\d\d(?![\p{L}\p{N}_]))[^)\]]*[)\]])";
+-    UErrorCode status = U_ZERO_ERROR;
+-    return uregex_open(pattern, -1, UREGEX_CASE_INSENSITIVE, nullptr, &status);
+-}
+-
+ }  // namespace
+ 
+ std::wstring AlbumKey(const std::wstring& album)
+@@ -87,19 +46,11 @@
+         return {};
+     std::wstring name = NormalizeName(album);
+     if (name.find_first_of(L"([") != std::wstring::npos) {
+-        thread_local std::unique_ptr<URegularExpression, decltype(&uregex_close)> notes(ReleaseNotePattern(),
+-                                                                                       uregex_close);
+-        if (notes) {
+-            UErrorCode status = U_ZERO_ERROR;
+-            uregex_setText(notes.get(), name.data(), static_cast<int32_t>(name.size()), &status);
+-            if (U_SUCCESS(status)) {
+-                auto stripped = TransformName(name, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
+-                    return uregex_replaceAll(notes.get(), L"", 0, out, capacity, error);
+-                });
+-                uregex_setText(notes.get(), L"", 0, &status);
+-                name = std::move(stripped);
+-            }
+-        }
++        static const QRegularExpression notes(
++            QString::fromWCharArray(
++                LR"([\p{White_Space}\x1c-\x1f]*[(\[][^)\]]*?(?:remaster|deluxe|expanded|ann[i\x{0130}\x{0131}]versary|ed[i\x{0130}\x{0131}]t[i\x{0130}\x{0131}]on|bonus|mono|stereo|(?<![\p{L}\p{N}_])(?:19|20)\d\d(?![\p{L}\p{N}_]))[^)\]]*[)\]])"),
++            QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
++        name = QString::fromStdWString(name).remove(notes).toStdWString();
+     }
+     return FoldName(name);
+ }

@@ -1,0 +1,462 @@
+#include "ui_text.h"
+#include "ui_view.h"
+#include "gdiplus.h"
+#include "../app/audio.h"
+#include "library.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QTimer>
+#include <cmath>
+#include <QMouseEvent>
+#include <QTemporaryDir>
+#include <QWidget>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+
+int RunHost(bool test, bool silent = false);
+int RunAudioBackend();
+
+static constexpr int kHomeWidth = 1280;
+static constexpr int kHomeHeight = 800;
+
+static bool ShowcaseHome(View& sv, const std::wstring& folder)
+{
+#include "home_fixture.inc"
+    return sv.library.lists.size() == 17 && sv.library.lists[1].name == L"Daily Mix 1" &&
+           QFileInfo::exists(QString::fromStdWString(cov1)) && QFileInfo::exists(QString::fromStdWString(cov4));
+}
+
+class FixtureWindow final : public QWidget {
+public:
+    FixtureWindow(View& view, Audio* audio = nullptr, std::string testFile = {})
+        : view_(view), audio_(audio), testFile_(std::move(testFile))
+    {
+        if (audio_) {
+            timer_.setInterval(100);
+            QObject::connect(&timer_, &QTimer::timeout, this, [this] { SyncFromAudio(); });
+            timer_.start();
+        }
+        setWindowTitle(QStringLiteral("Midnight"));
+        setMinimumSize(760, 520);
+        resize(kHomeWidth, kHomeHeight);
+        setMouseTracking(true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QImage frame(size(), PixelFormat32bppPARGB);
+        view_.Paint(&frame, width(), height());
+        QPainter(this).drawImage(0, 0, frame);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        const QPoint pos = event->position().toPoint();
+        if (event->button() == Qt::LeftButton) {
+            Action action;
+            const bool wasSearching = view_.search_focused();
+            const bool changed = view_.Click(pos.x(), pos.y(), &action);
+            if (ApplyAction(action) || changed || wasSearching != view_.search_focused())
+                update();
+        } else if (event->button() == Qt::RightButton && view_.RightClick(pos.x(), pos.y())) {
+            update();
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        const QPoint pos = event->position().toPoint();
+        Action action;
+        if (event->button() == Qt::LeftButton) {
+            const bool changed = view_.MouseUp(pos.x(), pos.y(), &action);
+            if (ApplyAction(action) || changed)
+                update();
+        }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::LeftButton)
+            return;
+        const QPoint pos = event->position().toPoint();
+        Action action;
+        const bool changed = view_.DoubleClick(pos.x(), pos.y(), &action);
+        if (ApplyAction(action) || changed)
+            update();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        const QPoint pos = event->position().toPoint();
+        if (view_.MouseMove(pos.x(), pos.y()))
+            update();
+    }
+
+    void leaveEvent(QEvent*) override
+    {
+        if (!view_.dragging() && view_.MouseMove(-1, -1))
+            update();
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        const QPoint pos = event->position().toPoint();
+        const bool moved = view_.MouseMove(pos.x(), pos.y());
+        const int delta = event->pixelDelta().isNull() ? event->angleDelta().y() : 2 * event->pixelDelta().y();
+        if ((delta != 0 && view_.Wheel(delta)) || moved)
+            update();
+    }
+
+private:
+    bool ApplyAction(const Action& action)
+    {
+        if (audio_) {
+            if (action.type == Action::Seek && started_) {
+                audio_->SetPosition(action.position);
+                return false;
+            }
+            if (action.type == Action::PlayTrack || action.type == Action::PlayList) {
+                started_ = audio_->Play(FromUtf8(testFile_));
+                return SyncFromAudio();
+            }
+            if (action.type != Action::TogglePlay)
+                return false;
+            if (audio_->Playing())
+                audio_->Pause();
+            else if (!audio_->Paused()) {
+                started_ = audio_->Play(FromUtf8(testFile_));
+            } else {
+                audio_->Resume();
+            }
+            return SyncFromAudio();
+        }
+        if (action.type != Action::TogglePlay || view_.now_playing().path.empty())
+            return false;
+        NowPlaying state = view_.now_playing();
+        state.state = state.state == 2 ? 1 : 2;
+        return view_.SetNowPlaying(state);
+    }
+
+    bool SyncFromAudio()
+    {
+        if (!started_ || view_.dragging_seek())
+            return false;
+        NowPlaying state = view_.now_playing();
+        state.position = audio_->Position();
+        if (audio_->Duration() > 0)
+            state.duration = audio_->Duration();
+        state.state = audio_->Playing() ? 2 : 1;
+        const bool changed = view_.SetNowPlaying(state);
+        if (changed)
+            update();
+        return changed;
+    }
+
+    View& view_;
+    Audio* audio_;
+    std::string testFile_;
+    bool started_ = false;
+    QTimer timer_;
+};
+
+static void Wait(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+static bool WaitFor(const std::function<bool()>& cond, int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!cond() && t.elapsed() < ms)
+        Wait(20);
+    return cond();
+}
+
+static bool Check(bool ok, const char* name, double value)
+{
+    std::printf("%s %s (%.3f)\n", ok ? "PASS" : "FAIL", name, value);
+    return ok;
+}
+
+// Tone: generated 3 s WAV. Play supplied clips to the end.
+static bool CheckAudio(const QString& tone, const QString& realFile)
+{
+    bool ok = true;
+    Audio a;
+    if (!a.Open(nullptr, 0) || !a.Play(tone.toStdWString()))
+        return Check(false, "opens generated tone", 0);
+    const bool durationLoaded = WaitFor([&] { return a.Duration() > 0; }, 3000);
+    ok &= Check(durationLoaded, "duration loads", a.Duration());
+    ok &= Check(std::fabs(a.Duration() - 3.0) < 0.1, "duration is about 3 s", a.Duration());
+    const bool playing = WaitFor([&] { return a.Playing(); }, 1000);
+    ok &= Check(playing, "isPlaying after play", a.Playing());
+    Wait(300);  // let the output start before timing
+    const double p0 = a.Position();
+    Wait(1000);
+    const double adv = a.Position() - p0;
+    ok &= Check(adv > 0.7 && adv < 1.3, "position advances in real time (1 s wait)", adv);
+    const auto spectrum = a.Spectrum();
+    const auto peak = std::max_element(spectrum.begin(), spectrum.end());
+    const auto band = peak - spectrum.begin();
+    ok &= Check(*peak > 0.05f && band >= 11 && band <= 13, "spectrum finds the 440 Hz tone", double(band));
+    a.Pause();
+    Wait(400);  // BASS's position keeps settling for about 0.25 s after a pause
+    const double p1 = a.Position();
+    Wait(500);
+    ok &= Check(!a.Playing() && std::fabs(a.Position() - p1) < 0.05, "pause holds position", a.Position() - p1);
+    a.SetPosition(2.0);
+    Wait(300);
+    ok &= Check(a.Position() > 1.9 && a.Position() < 2.2 && !a.Playing(), "seek while paused", a.Position());
+    a.Resume();
+    Wait(500);  // BASS takes about 0.3 s to start moving after a resume
+    ok &= Check(a.Playing() && a.Position() > 2.1, "resume continues after seek", a.Position());
+    const bool reachedEnd = WaitFor([&] { return !a.Playing() && a.Position() >= 2.9; }, 3000);
+    ok &= Check(reachedEnd, "reaches end", a.Position());
+    if (!realFile.isEmpty()) {
+        if (!a.Play(realFile.toStdWString()))
+            return Check(false, "opens supplied audio file", 0);
+        const bool realLoaded = WaitFor([&] { return a.Duration() > 1; }, 5000);
+        ok &= Check(realLoaded, "real file duration loads", a.Duration());
+        Wait(500);
+        const double r0 = a.Position();
+        Wait(1000);
+        ok &= Check(a.Position() - r0 > 0.7 && a.Playing(), "real file position advances", a.Position() - r0);
+        const double duration = a.Duration();
+        const bool finished = WaitFor([&] { return !a.Playing(); }, int(duration * 1000) + 3000);
+        ok &= Check(finished && !a.Paused() && a.Position() >= duration - 0.1, "real file reaches end", a.Position());
+    }
+    return ok;
+}
+
+static bool CheckClicks(FixtureWindow& window, View& view)
+{
+    const auto send = [&](QEvent::Type type, const RECT& rect) {
+        const QPointF position((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        const auto buttons = type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton;
+        QMouseEvent event(type, position, window.mapToGlobal(position), Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&window, &event);
+    };
+    const auto click = [&](RECT rect) {
+        send(QEvent::MouseButtonPress, rect);
+        send(QEvent::MouseButtonRelease, rect);
+    };
+    window.grab();
+    if (!QFontDatabase::families().contains("Figtree")) {
+        qCritical("Figtree font did not load");
+        return false;
+    }
+    click(view.search_rect());
+    if (view.page() != View::Page::Search || !view.search_focused())
+        return false;
+    window.grab();
+    click(view.home_btn_rect());
+    if (view.page() != View::Page::Home)
+        return false;
+    window.grab();
+    send(QEvent::MouseButtonPress, view.seek_rect());
+    if (!view.dragging())
+        return false;
+    send(QEvent::MouseButtonRelease, view.seek_rect());
+    if (view.dragging() || view.now_playing().position <= 52.0)
+        return false;
+    if (view.home_show_all_rects().empty())
+        return false;
+    click(view.home_show_all_rects().front());
+    if (view.expanded_shelf() < 0)
+        return false;
+    window.grab();
+    click(view.queue_btn_rect());
+    if (!view.queue_open())
+        return false;
+    window.grab();
+    click(view.play_rect());
+    if (view.now_playing().state != 1) {
+        qCritical("Play/Pause did not pause the fixture track");
+        return false;
+    }
+    window.grab();
+    click(view.play_rect());
+    if (view.now_playing().state != 2)
+        return false;
+
+    SettingsState settings = view.settings();
+    settings.ownPlayer = true;
+    settings.visualizer = true;
+    view.SetSettings(settings);
+    window.grab();
+    click(view.avatar_rect());
+    window.grab();
+    if (!view.menu_open())
+        return false;
+    const RECT visMenu{view.menu_rect().left + 16, view.menu_rect().bottom - 28,
+                       view.menu_rect().right - 16, view.menu_rect().bottom - 12};
+    click(visMenu);
+    if (view.page() != View::Page::Visualizer)
+        return false;
+    window.grab();
+    View::Spectrum levels{};
+    levels.fill(0.8f);
+    view.SetSpectrum(levels, 1.0 / 30);
+    view.DrawTunnel();
+    int pw = 0, ph = 0;
+    uint32_t* picture = view.PictureBuffer(pw, ph);
+    if (!picture || pw <= 0 || ph <= 0)
+        return false;
+    bool hasTunnel = false;
+    for (int i = 0; i < pw * ph; ++i) {
+        if ((picture[i] & 0x00ffffffu) != 0) {
+            hasTunnel = true;
+            break;
+        }
+    }
+    if (!hasTunnel)
+        return false;
+    const QImage visFrame = window.grab().toImage();
+    const RECT& sr = view.spectrum_page_rect();
+    bool paintedTunnel = false;
+    for (int y = sr.top + 8; y < sr.bottom - 8 && !paintedTunnel; y += 8)
+        for (int x = sr.left + 8; x < sr.right - 8; x += 8)
+            if (visFrame.pixelColor(x, y) != QColor(0, 0, 0)) {
+                paintedTunnel = true;
+                break;
+            }
+    return paintedTunnel;
+}
+
+static bool CheckLibrary(View& view)
+{
+    QTemporaryDir folder;
+    if (!folder.isValid())
+        return false;
+    const QDir data(folder.path());
+    if (!MakeSampleLibrary(data) || !WriteTone(data.filePath("extra.wav"), 1) ||
+        !SaveAddedSongsFile(data.filePath("added_songs.tsv").toStdWString(), {TrackFromPath(L"extra.wav")}))
+        return false;
+
+    LoadLibrary(view, data);
+    const int index = view.LibraryListIndex();
+    if (index < 0)
+        return false;
+    const auto& tracks = view.library.lists[index].tracks;
+    const auto user = std::find_if(view.library.lists.begin(), view.library.lists.end(),
+                                  [](const PlaylistItem& list) { return list.kind == L"user"; });
+    const auto has = [&](const std::wstring& title) {
+        return std::any_of(tracks.begin(), tracks.end(), [&](const TrackItem& track) { return track.title == title; });
+    };
+    return tracks.size() == 4 && tracks.front().title == L"Violet Water" && has(L"Tiny Signal") && has(L"extra") &&
+           user != view.library.lists.end() && user->tracks.size() == 2 && user->tracks.front().artist == L"Paper Observatory" &&
+           view.IsLiked(tracks.front().path) && !QImage(QString::fromStdWString(tracks.front().art)).isNull() &&
+           !QImage(QString::fromStdWString(user->cover)).isNull();
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && std::strcmp(argv[1], "--audio-backend") == 0) {
+        QCoreApplication app(argc, argv);
+        return RunAudioBackend();
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--test-host") == 0 && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    const QString mode = args.value(1);
+    if (args.size() == 1 || (mode == "--silent" && args.size() == 2))
+        return RunHost(false, mode == "--silent");
+    if (mode == "--test-host" && args.size() == 2)
+        return RunHost(true);
+    if ((mode == "--test-audio" || mode == "--test-audio-stall") && args.size() <= 3) {
+        QTemporaryDir dir;
+        const QString tone = dir.path() + "/tone.wav";
+        if (!dir.isValid() || !WriteTone(tone, 3))
+            return 1;
+        if (mode == "--test-audio-stall") {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            Audio audio;
+            audio.Open(nullptr, 0);
+            audio.Play(tone.toStdWString());
+            Wait(100);
+            bool ok = Check(elapsed.elapsed() < 500, "UI timer during audio startup (ms)", elapsed.elapsed());
+            const bool paused = WaitFor([&] { return audio.Paused(); }, 4000);
+            ok &= Check(paused && !audio.Playing(), "failed output pauses", elapsed.elapsed());
+            ok &= Check(audio.Position() == 0, "no output, no progress", audio.Position());
+            return ok ? 0 : 1;
+        }
+        const bool ok = CheckAudio(tone, args.size() > 2 ? args.at(2) : QString());
+        std::printf(ok ? "ALL PASS\n" : "SOME FAILED\n");
+        return ok ? 0 : 1;
+    }
+    if (mode == "--make-sample" && args.size() == 3 && !args.at(2).isEmpty()) {
+        if (MakeSampleLibrary(QDir(args.at(2))))
+            return 0;
+        qCritical("Could not write the sample library. Use a writable, empty directory.");
+        return 1;
+    }
+    View::animations_enabled = false;
+    View view;
+    view.SetUserName(L"Bailey");
+    if (mode == "--test-library" && args.size() == 2) {
+        const bool ok = CheckLibrary(view);
+        std::printf("%s sample library load\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+    if (!((mode == "--fixture" && args.size() <= 3) || (mode == "--test-click" && args.size() == 2))) {
+        qCritical("Usage: midnight [--fixture [output.png] | --test-click | --test-audio [file] | --test-audio-stall | --test-library | --test-host | --make-sample DIR | --silent]");
+        return 1;
+    }
+
+    QTemporaryDir fixture;
+    if (!fixture.isValid() || !ShowcaseHome(view, fixture.path().toStdWString())) {
+        qCritical("Could not create the Home test fixture");
+        return 1;
+    }
+
+    if (args.size() == 2 && mode == "--fixture") {
+        QString file = qEnvironmentVariable("MIDNIGHT_AUDIO");
+        if (file.isEmpty()) {
+            file = fixture.filePath("tone.wav");
+            if (!WriteTone(file, 60)) {
+                qCritical("Could not write the fixture tone");
+                return 1;
+            }
+        }
+        Audio audio;
+        FixtureWindow window(view, &audio, file.toStdString());
+        window.show();
+        return app.exec();
+    }
+    if (mode == "--test-click") {
+        FixtureWindow window(view);
+        const bool ok = CheckClicks(window, view);
+        std::printf("%s home window click and visualizer test\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    QImage frame(kHomeWidth, kHomeHeight, PixelFormat32bppPARGB);
+    view.Paint(&frame, frame.width(), frame.height());
+
+    const QString output = args.at(2);
+    const bool layout = view.page() == View::Page::Home && !view.effective_library_collapsed() &&
+                        view.top_bar_rect().top == 8 && view.top_bar_rect().right == 1272 &&
+                        !IsRectEmpty(&view.home_add_rect()) && !IsRectEmpty(&view.phone_sync_btn_rect()) &&
+                        view.phone_sync_btn_rect().right <= view.home_add_rect().left &&
+                        view.home_show_all_rects().size() >= 2 &&
+                        view.library_chip_rects().size() == 4;
+    const bool painted = frame.pixelColor(0, 0) == QColor(8, 13, 31) &&
+                         frame.pixelColor(16, 120) != frame.pixelColor(0, 0);
+    if (!layout || !painted || !frame.save(output, "PNG")) {
+        qCritical("Home render failed its layout, pixel, or PNG check");
+        return 1;
+    }
+    qInfo("Home rendered at %dx%d to %s", frame.width(), frame.height(), qPrintable(output));
+}
