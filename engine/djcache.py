@@ -176,6 +176,25 @@ def upcoming(order, after_path, limit=MAX_ENTRIES):
     return out
 
 
+def busy(data_dir):
+    """True while a prefetcher is working (its lock is there and not abandoned)."""
+    try:
+        return time.time() - os.path.getmtime(os.path.join(folder(data_dir), LOCK_FILE)) < LOCK_STALE_SECONDS
+    except OSError:
+        return False
+
+
+def wait_for(data_dir, path, seconds, interval=0.5):
+    """take(), but while a prefetcher is still making intros, waits up to `seconds` for the one for path to appear."""
+    waited = 0.0
+    while True:
+        entry = take(data_dir, path)
+        if entry or waited >= seconds or not busy(data_dir):
+            return entry
+        time.sleep(interval)
+        waited += interval
+
+
 def acquire_lock(data_dir, now=None):
     """True when this process may prefetch. A lock older than LOCK_STALE_SECONDS is treated as abandoned."""
     now = time.time() if now is None else now

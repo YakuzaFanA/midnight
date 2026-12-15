@@ -453,6 +453,21 @@ class Dj(unittest.TestCase):
         self.assertIsNone(dj.run(self.store, self.dir.name, self.song_a, client, now=550, hour=19))
         self.assertLeads(dj.run(self.store, self.dir.name, self.song_a, client, now=600, hour=19), 'Set intro.')
 
+    def test_skipping_ahead_before_the_intro_is_ready_waits_for_the_voice_instead_of_staying_silent(self):
+        self.write_file('dj.json', {'every': 3, 'min_gap_seconds': 300})
+        self.write_file('dj_set', '')
+        wav = os.path.join(self.dir.name, 'ready.wav')
+        open(wav, 'wb').close()
+        self.assertTrue(djcache.acquire_lock(self.dir.name))        # the prefetcher is busy making the intros
+
+        def voice_finishes(_seconds):
+            djcache.put(self.dir.name, self.song_b, 'Ready intro.', wav)
+        with mock.patch.object(djcache.time, 'sleep', side_effect=voice_finishes):
+            line = dj.run(self.store, self.dir.name, self.song_b, FakeClient('Fresh words.'), now=100, hour=19,
+                          tts=lambda text, out, voice: None)    # the live voice is busy too
+        self.assertEqual(line, 'Ready intro.')
+        self.assertEqual(self.read_file('dj_line.json')['audio'], wav)
+
     def test_midnight_talks_every_second_or_third_song_of_a_set(self):
         order = [f'C:\\Music\\{i}.flac' for i in range(13)]
         self.assertEqual([i for i, p in enumerate(order) if dj.talks_on(order, p)], [0, 2, 5, 7, 10, 12])

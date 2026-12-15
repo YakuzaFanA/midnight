@@ -29,6 +29,7 @@ SET_FILE = 'dj_set'
 READY_FILE = 'dj_ready'
 HOME_FILE = 'home.tsv'
 VOICE_FILE = tts_api.VOICE_FILE
+INTRO_WAIT_SECONDS = 15   # how long a song's intro may be waited for while the voice is still making it
 DEFAULT_SETTINGS = {'enabled': True, 'every': 3, 'min_gap_seconds': 90, 'voice': tts_api.DEFAULT_VOICE}
 TALK_CYCLE, TALK_SLOTS = 5, (0, 2)   # set positions 0, 2, 5, 7, 10, 12...: a line every 2 or 3 songs
 RECENT_LIMIT = 40
@@ -164,7 +165,11 @@ def run(store, data_dir, path, client, now=None, hour=None, prev=None, tts=None)
     else:
         due = (count - 1) % settings['every'] == 0
     gap_ok = last_spoken is None or now - last_spoken >= settings['min_gap_seconds']
-    cached = djcache.take(data_dir, path) if (in_set or (due and gap_ok)) and not starting else None
+    wants_intro = (in_set or (due and gap_ok)) and not starting
+    cached = djcache.take(data_dir, path) if wants_intro else None
+    if wants_intro and not cached:
+        # Skipping ahead right after the opening finds the voice still busy with this very intro: wait for it
+        cached = djcache.wait_for(data_dir, path, INTRO_WAIT_SECONDS)
     if cached:
         line = cached['text']
         write_json(os.path.join(data_dir, LINE_FILE), {'id': next_line_id(data_dir), 'text': line, 'path': path,
