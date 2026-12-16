@@ -37,7 +37,7 @@ Midnight 1.0.1 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.1-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output don't work on Linux yet. The release notes list everything.
+It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. The 1.0.1 Linux download lacks phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output. The Linux source now supports gapless playback, crossfade and the ten-band equalizer.
 
 ## Privacy
 
@@ -63,7 +63,7 @@ See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scori
 
 ## Building from source
 
-You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. Tests: `plugin\build.bat` (UI), `app\test_player.bat`, `app\test_audio.bat`, and `python -m unittest` in `engine/`. For Linux, see [linux/NOTES.md](linux/NOTES.md): it needs Qt 6, the AIMP SDK headers and the Linux BASS libraries in `linux/bass`.
+You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. Tests: `plugin\build.bat` (UI), `app\test_player.bat`, `app\test_audio.bat`, and `python -m unittest` in `engine/`. For Linux, see [linux/NOTES.md](linux/NOTES.md): it needs Qt 6, the AIMP SDK headers and the Linux BASS and BASSmix libraries in `linux/bass`.
 
 ## License
 

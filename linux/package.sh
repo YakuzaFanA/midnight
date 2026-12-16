@@ -35,6 +35,7 @@ strip --strip-unneeded "$stage/usr/bin/midnight"
 # BASS is closed source: shipped as it is, not stripped
 install -m 0644 linux/out/libbass*.so "$stage/usr/lib/midnight/"
 install -m 0644 linux/bass/bass.txt "$stage/usr/share/doc/midnight/bass.txt"
+install -m 0644 linux/bass/bassmix.txt "$stage/usr/share/doc/midnight/bassmix.txt"
 
 for src in engine/*.py; do
     name=${src##*/}
@@ -118,8 +119,8 @@ Comment: Dynamically links Qt 6 libraries (Qt6Core, Qt6Gui, Qt6Widgets,
 Files: usr/lib/midnight/libbass*.so
 Copyright: Un4seen Developments Ltd
 License: BASS
-Comment: BASS audio library, https://www.un4seen.com. Free for non-commercial
- use; commercial use needs a licence from Un4seen. See bass.txt in this folder.
+Comment: BASS audio library and BASSmix, https://www.un4seen.com. Free for non-commercial
+ use; commercial use needs a licence from Un4seen. See bass.txt and bassmix.txt in this folder.
 
 License: Expat
  Permission is hereby granted, free of charge, to any person obtaining a copy

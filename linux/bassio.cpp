@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "bass.h"
+#include "bassmix.h"
 
 namespace bassio {
 
@@ -43,7 +44,8 @@ bool Init(int device, const std::string& pluginDir)
     // flac, opus, aac/m4a, wavpack, ape and alac come as add-on libraries next to libbass.so
     if (DIR* dir = opendir(pluginDir.c_str())) {
         while (const dirent* entry = readdir(dir))
-            if (!strncmp(entry->d_name, "libbass", 7) && strcmp(entry->d_name, "libbass.so") && strstr(entry->d_name, ".so"))
+            if (!strncmp(entry->d_name, "libbass", 7) && strcmp(entry->d_name, "libbass.so") &&
+                strcmp(entry->d_name, "libbassmix.so") && strstr(entry->d_name, ".so"))
                 BASS_PluginLoad((pluginDir + "/" + entry->d_name).c_str(), 0);
         closedir(dir);
     }
@@ -52,9 +54,35 @@ bool Init(int device, const std::string& pluginDir)
 
 void Free() { BASS_Free(); }
 
-Stream Open(const std::string& path, bool decode)
+Stream Decoder(const std::string& path, int rate, double start, double& duration)
 {
-    return BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | (decode ? BASS_STREAM_DECODE : 0));
+    const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0,
+        BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | BASS_STREAM_DECODE | BASS_ASYNCFILE);
+    if (!source)
+        return 0;
+    const auto length = BASS_ChannelGetLength(source, BASS_POS_BYTE);
+    duration = length == QWORD(-1) ? 0 : BASS_ChannelBytes2Seconds(source, length);
+    if (start > 0 && !BASS_ChannelSetPosition(source, BASS_ChannelSeconds2Bytes(source, start), BASS_POS_BYTE)) {
+        Close(source);
+        return 0;
+    }
+    const auto mixer = BASS_Mixer_StreamCreate(rate, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
+    if (mixer && BASS_Mixer_StreamAddChannel(mixer, source,
+            BASS_MIXER_CHAN_NORAMPIN | BASS_MIXER_CHAN_DOWNMIX | BASS_MIXER_CHAN_AUTOFREE))
+        return mixer;
+    Close(mixer);
+    Close(source);
+    return 0;
+}
+
+Stream Output(int rate)
+{
+    return BASS_StreamCreate(rate, 2, BASS_SAMPLE_FLOAT, STREAMPROC_PUSH, nullptr);
+}
+
+bool Push(Stream stream, const float* data, int frames)
+{
+    return BASS_StreamPutData(stream, data, frames ? frames * 2 * sizeof(float) : BASS_STREAMPROC_END) != DWORD(-1);
 }
 
 void Close(Stream stream)
@@ -77,44 +105,15 @@ double Position(Stream stream)
     return bytes == QWORD(-1) ? -1.0 : BASS_ChannelBytes2Seconds(stream, bytes);
 }
 
-double Length(Stream stream)
-{
-    const QWORD bytes = stream ? BASS_ChannelGetLength(stream, BASS_POS_BYTE) : QWORD(-1);
-    return bytes == QWORD(-1) ? -1.0 : BASS_ChannelBytes2Seconds(stream, bytes);
-}
-
-bool Seek(Stream stream, double seconds)
-{
-    if (!stream)
-        return false;
-    const QWORD bytes = BASS_ChannelSeconds2Bytes(stream, seconds);
-    return bytes != QWORD(-1) && BASS_ChannelSetPosition(stream, bytes, BASS_POS_BYTE);
-}
-
 void SetVolume(Stream stream, float level)
 {
     if (stream)
         BASS_ChannelSetAttribute(stream, BASS_ATTRIB_VOL, level);
 }
 
-bool GetInfo(Stream stream, Info& info)
-{
-    BASS_CHANNELINFO channel;
-    if (!stream || !BASS_ChannelGetInfo(stream, &channel))
-        return false;
-    info.rate = int(channel.freq);
-    info.channels = int(channel.chans);
-    return true;
-}
-
 int Read(Stream decoder, float* frames, int count)
 {
-    BASS_CHANNELINFO channel;
-    if (!decoder || !BASS_ChannelGetInfo(decoder, &channel) || channel.chans < 1)
-        return 0;
-    const DWORD got = BASS_ChannelGetData(decoder, frames, DWORD(count * int(channel.chans) * int(sizeof(float))) | BASS_DATA_FLOAT);
-    if (got == DWORD(-1))
-        return 0;
-    return int(got / (channel.chans * sizeof(float)));
+    const DWORD got = BASS_ChannelGetData(decoder, frames, count * 2 * sizeof(float));
+    return got == DWORD(-1) ? 0 : int(got / (2 * sizeof(float)));
 }
 }

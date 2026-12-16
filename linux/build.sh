@@ -9,9 +9,9 @@ if [[ ! -f "$sdk/apiCore.h" ]]; then
     exit 1
 fi
 [[ $(uname -m) == x86_64 ]] || { echo 'The BASS libraries in linux/bass are for x86_64 only.' >&2; exit 1; }
-for need in bass.h libbass.so libbassflac.so libbassopus.so libbass_aac.so libbasswv.so libbassape.so libbassalac.so; do
+for need in bass.h bassmix.h libbassmix.so libbass.so libbassflac.so libbassopus.so libbass_aac.so libbasswv.so libbassape.so libbassalac.so; do
     if [[ ! -f "linux/bass/$need" ]]; then
-        printf 'linux/bass/%s is missing. Download bass24-linux.zip and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com and copy bass.h and the x86_64 .so files into linux/bass/.\n' "$need" >&2
+        printf 'linux/bass/%s is missing. Download bass24-linux.zip, bassmix24-linux.zip and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com and copy bass.h, bassmix.h and the x86_64 .so files into linux/bass/.\n' "$need" >&2
         exit 1
     fi
 done
@@ -56,6 +56,6 @@ printf '%s\n' "${files[@]}" | xargs -P "$(nproc)" -I{} sh -c '
     -I"$out" -Ilinux -Ilinux/bass -Iapp -Iplugin -I"$sdk" "${flags[@]}"
 objects=("${files[@]##*/}")
 objects=("${objects[@]/#/$out/}")
-c++ -pthread "${objects[@]/%/.o}" -o "$out/midnight" "${libs[@]}" -Llinux/bass -lbass \
+c++ -pthread "${objects[@]/%/.o}" -o "$out/midnight" "${libs[@]}" -Llinux/bass -lbass -lbassmix \
     -Wl,-rpath,'$ORIGIN' -Wl,-rpath,/usr/lib/midnight
 cp linux/bass/libbass*.so "$out/"

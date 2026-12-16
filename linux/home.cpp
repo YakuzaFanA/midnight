@@ -12,6 +12,7 @@
 #include <QFontDatabase>
 #include <QTimer>
 #include <cmath>
+#include <numbers>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QWidget>
@@ -222,6 +223,69 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     ok &= Check(a.Playing() && a.Position() > 2.1, "resume continues after seek", a.Position());
     const bool reachedEnd = WaitFor([&] { return !a.Playing() && a.Position() >= 2.9; }, 3000);
     ok &= Check(reachedEnd, "reaches end", a.Position());
+    const QString high = tone + ".high.wav";
+    if (!WriteTone(high, 2, 1000))
+        return Check(false, "writes second tone", 0);
+    const auto amplitude = [&](int hz) {
+        std::array<float, 4410 * 2> samples{};
+        a.Waveform(samples.data(), 4410);
+        double x = 0, y = 0;
+        for (int i = 0; i < 4410; ++i) {
+            const double angle = 2 * std::numbers::pi * hz * i / 44100;
+            x += samples[2 * i] * std::sin(angle);
+            y += samples[2 * i] * std::cos(angle);
+        }
+        return 2 * std::hypot(x, y) / 4410;
+    };
+    a.SetCrossfade(1);
+    a.Play(tone.toStdWString());
+    const auto before = a.Serial();
+    a.SetNext(tone.toStdWString());
+    a.SetNext(high.toStdWString());
+    WaitFor([&] { return a.Serial() != before && a.Position() >= 0.5; }, 5000);
+    const double low = amplitude(440), upper = amplitude(1000);
+    ok &= Check(a.Serial() == before + 1 && low > 0.12 && low < 0.22 && upper > 0.12 && upper < 0.22,
+                "equal-power overlap at the fade midpoint", low);
+    a.SetCrossfade(0);
+    std::array<float, Audio::kBands> gains{};
+    gains[5] = -12;
+    a.SetEqualizer(true, gains);
+    a.Play(high.toStdWString());
+    const auto serial = a.Serial();
+    a.SetNext(high.toStdWString());
+    WaitFor([&] { return a.Position() >= 0.5; }, 2500);
+    const double cut = amplitude(1000);
+    ok &= Check(cut > 0.05 && cut < 0.07, "1 kHz EQ cuts 12 dB", cut);
+    a.SetEqualizer(false, gains);
+    WaitFor([&] { return a.Position() >= 1.7; }, 2500);
+    QElapsedTimer boundary;
+    boundary.start();
+    const double left = a.Duration() - a.Position();
+    const bool advanced = WaitFor([&] { return a.Serial() != serial && a.Position() >= 0.15; }, 2000);
+    const double gap = boundary.elapsed() / 1000.0 - left - a.Position();
+    ok &= Check(advanced && a.Serial() == serial + 1 && std::fabs(gap) < 0.08, "gapless handoff (seconds lost)", gap);
+    // The same whole-second tone on both sides must be continuous down to the sample.
+    std::vector<float> join(2 * 13230);
+    a.Waveform(join.data(), 13230);
+    double error = 0;
+    const int end = int(std::llround(a.Position() * 1000)) * 44100 / 1000;
+    for (int i = 0; i < 13230; ++i) {
+        const double expected = 8000.0 / 32768 * std::sin(2 * std::numbers::pi * 1000 * (end - 13230 + i) / 44100);
+        error = std::max(error, std::fabs(join[2 * i] - expected));
+    }
+    ok &= Check(end < 13230 && error < 0.001, "no missing or repeated samples at the join", error);
+    ok &= Check(amplitude(1000) > 0.23, "EQ bypass restores level", amplitude(1000));
+    a.Stop();
+    if (!realFile.isEmpty()) {
+        a.Play(high.toStdWString(), true);
+        const auto first = a.Serial();
+        a.SetNext(realFile.toStdWString());
+        a.SetPosition(1.5);
+        a.Resume();
+        const bool joined = WaitFor([&] { return a.Serial() != first && a.Position() > 0.1; }, 3500);
+        ok &= Check(joined && a.Playing(), "queued real file follows a paused seek", a.Position());
+        a.Stop();
+    }
     {  // songs that cannot be opened are skipped, and a run of them stops playback instead of looping through the queue
         const QString junk = tone + ".junk.wma";
         QFile file(junk);
