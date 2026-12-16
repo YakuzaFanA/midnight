@@ -8,13 +8,24 @@
 
 namespace bassio {
 
-std::vector<std::string> Devices()
+static bool Hardware(const BASS_DEVICEINFO& info)
 {
-    std::vector<std::string> names;
+    return info.driver && !strncmp(info.driver, "hw:", 3);
+}
+
+bool Hardware(int device)
+{
+    BASS_DEVICEINFO info;
+    return device > 0 && BASS_GetDeviceInfo(device, &info) && Hardware(info);
+}
+
+std::vector<Device> Devices()
+{
+    std::vector<Device> names;
     BASS_DEVICEINFO info;
     for (int i = 1; BASS_GetDeviceInfo(i, &info); ++i)
         if ((info.flags & BASS_DEVICE_ENABLED) && info.name)
-            names.emplace_back(info.name);
+            names.push_back({info.name, Hardware(info)});
     return names;
 }
 
@@ -29,18 +40,50 @@ int FindDevice(const std::string& name)
     return -1;
 }
 
-bool Init(int device, const std::string& pluginDir)
+int NativeRate(const std::string& path)
 {
-    if (!BASS_Init(device, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY) {
-        // The ALSA default is not routed to the sound server on some systems (minimal installs, WSL): try the sound server itself.
-        bool started = false;
-        BASS_DEVICEINFO info;
-        for (int i = 1; !started && device == -1 && BASS_GetDeviceInfo(i, &info); ++i)
-            if ((info.flags & BASS_DEVICE_ENABLED) && info.name && (strstr(info.name, "PulseAudio") || strstr(info.name, "PipeWire")))
-                started = BASS_Init(i, 44100, 0, nullptr, nullptr);
-        if (!started)
-            return false;
+    const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE);
+    if (!source)
+        return 0;
+    BASS_CHANNELINFO info;
+    const int rate = BASS_ChannelGetInfo(source, &info) ? int(info.freq) : 0;
+    Close(source);
+    return rate;
+}
+
+bool InitDirect(int device, int rate)
+{
+    if (!Hardware(device) || rate <= 0 || !BASS_Init(device, rate, BASS_DEVICE_STEREO, nullptr, nullptr))
+        return false;
+    // Linux BASS may silently retry through dmix or negotiate a different rate.
+    BASS_INFO info;
+    if (BASS_GetInfo(&info) && !(info.initflags & BASS_DEVICE_DMIX) && info.freq == DWORD(rate) && info.speakers == 2)
+        return true;
+    BASS_Free();
+    return false;
+}
+
+bool InitShared(int device)
+{
+    if (Hardware(device)) {
+        if (BASS_Init(device, 44100, BASS_DEVICE_DMIX, nullptr, nullptr))
+            return true;
+        device = -1;
     }
+    if (BASS_Init(device, 44100, 0, nullptr, nullptr))
+        return true;
+    // Minimal installs and WSL may have no working ALSA default.
+    BASS_DEVICEINFO info;
+    for (int i = 1; device == -1 && BASS_GetDeviceInfo(i, &info); ++i)
+        if ((info.flags & BASS_DEVICE_ENABLED) && info.name &&
+            (strstr(info.name, "PulseAudio") || strstr(info.name, "PipeWire")) &&
+            BASS_Init(i, 44100, 0, nullptr, nullptr))
+            return true;
+    return false;
+}
+
+void LoadPlugins(const std::string& pluginDir)
+{
     // flac, opus, aac/m4a, wavpack, ape and alac come as add-on libraries next to libbass.so
     if (DIR* dir = opendir(pluginDir.c_str())) {
         while (const dirent* entry = readdir(dir))
@@ -49,7 +92,6 @@ bool Init(int device, const std::string& pluginDir)
                 BASS_PluginLoad((pluginDir + "/" + entry->d_name).c_str(), 0);
         closedir(dir);
     }
-    return true;
 }
 
 void Free() { BASS_Free(); }
@@ -66,6 +108,9 @@ Stream Decoder(const std::string& path, int rate, double start, double& duration
         Close(source);
         return 0;
     }
+    BASS_CHANNELINFO info;
+    if (BASS_ChannelGetInfo(source, &info) && info.chans == 2 && info.freq == DWORD(rate))
+        return source;
     const auto mixer = BASS_Mixer_StreamCreate(rate, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
     if (mixer && BASS_Mixer_StreamAddChannel(mixer, source,
             BASS_MIXER_CHAN_NORAMPIN | BASS_MIXER_CHAN_DOWNMIX | BASS_MIXER_CHAN_AUTOFREE))

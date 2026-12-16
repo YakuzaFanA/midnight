@@ -1,0 +1,19 @@
+--- a/plugin/ui_settings.cpp
++++ b/plugin/ui_settings.cpp
+@@ -262,11 +262,12 @@
+     const bool effects = !v.settings_.exclusiveActive;
+     if (v.settings_.ownPlayer) {
+         const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
+-        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
+-            exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
+-            L"You will not be able to hear anything else with this on";
++        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Select an ALSA hardware device in Connect" :
++            exclusiveFallback ? L"Using shared output because direct playback is unavailable" :
++            v.settings_.exclusiveActive ? L"Playing directly through ALSA at the song's sample rate" :
++            L"Use the hardware directly when available. Other apps may lose sound.";
+         v.setting_exclusive_rect_ = SettingToggleRow(
+-            L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
++            L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable || v.settings_.exclusive,
+             View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
+             v.settings_.exclusiveAvailable && !exclusiveFallback);
+     }

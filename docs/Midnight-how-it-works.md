@@ -75,9 +75,13 @@ The arrows icon in the playback bar, next to the volume slider, is **Open Mini-P
 
 ## Exclusive mode
 
-**Exclusive mode** is Windows only and off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
+**Exclusive mode** is off by default.
 
-Some devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
+On Linux, select a hardware device in Connect and turn on **Exclusive mode** in Settings. Midnight asks BASS to play directly through ALSA at the song's sample rate. If the device is busy or cannot play at that rate, Midnight tries shared playback. Crossfade and EQ pause only while direct output is active. Keep volume at 100% to avoid software attenuation. See [Linux playback](../linux/NOTES.md#exclusive-output) for limitations.
+
+On Windows, turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
+
+Some Windows devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
 
 ## Folder covers
 
