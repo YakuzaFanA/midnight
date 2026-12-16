@@ -8,9 +8,17 @@
 namespace bassio {
 using Stream = std::uint32_t;  // 0 is "no stream"
 
-std::vector<std::string> Devices();           // names of the usable outputs
+struct Device {
+    std::string name;
+    bool hardware;
+};
+std::vector<Device> Devices();
 int FindDevice(const std::string& name);      // BASS device number; -1 is the system default
-bool Init(int device, const std::string& pluginDir);  // (re)starts BASS on that output and loads the format add-ons found in pluginDir
+void LoadPlugins(const std::string& pluginDir);
+bool Hardware(int device);
+int NativeRate(const std::string& path);
+bool InitDirect(int device, int rate);
+bool InitShared(int device);
 void Free();
 
 Stream Decoder(const std::string& path, int rate, double start, double& duration);

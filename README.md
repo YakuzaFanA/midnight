@@ -37,7 +37,7 @@ Midnight 1.0.1 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.1-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. The 1.0.1 Linux download lacks phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output. The Linux source now supports gapless playback, crossfade and the ten-band equalizer.
+It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. The 1.0.1 Linux download lacks phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output. The Linux source now supports gapless playback, crossfade, the ten-band equalizer and optional direct ALSA output. See [Linux playback](linux/NOTES.md#exclusive-output) for device selection and limitations.
 
 ## Privacy
 
