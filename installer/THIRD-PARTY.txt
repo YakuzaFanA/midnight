@@ -22,9 +22,12 @@ Python - provides the learning, storage, and engine
 pykakasi - turns Japanese names into romaji for the DJ's spoken lines (Windows download only; the Linux .deb does not include it)
   https://codeberg.org/miurahr/pykakasi  (version 2.3.0)
   GNU General Public License, version 3 or later. The licence text and the list of authors are in
-  python\site-packages\_licenses (pykakasi-COPYING.txt). Because this download includes pykakasi,
-  the download as a whole is distributed under the terms of that licence; its source code is at the address
-  above and Midnight's own source is at https://github.com/YakuzaFanA/midnight
+  python\site-packages\_licenses (pykakasi-COPYING.txt). Its source code is at the address above,
+  and its Python files are also in python\site-packages\pykakasi. pykakasi runs only inside the
+  bundled Python engine, a separate program from Midnight.exe, so the GPL covers pykakasi itself and
+  not the whole download. Each part listed in this file keeps its own licence: Midnight's own code is
+  MIT (source at https://github.com/YakuzaFanA/midnight), and BASS and its add-ons stay under
+  Un4seen's terms, which neither MIT nor the GPL covers.
   Helpers it needs, each with its licence in the same folder: jaconv (MIT), deprecated (MIT), wrapt (BSD-2-Clause).
 
 anyascii - plain letters from other alphabets, for the DJ's spoken lines
