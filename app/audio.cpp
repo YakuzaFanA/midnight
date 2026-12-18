@@ -1,6 +1,7 @@
 // One output stream pulls sound from the current song, and from the next one when it ends or fades.
 #define NOMINMAX
 #include "audio.h"
+#include "audio_band.h"
 
 #include <bass.h>
 #include <bassloud.h>
@@ -318,29 +319,7 @@ struct Track {
     }
 };
 
-struct Band {
-    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double z1[2] = {}, z2[2] = {};
-    bool on = false;
-
-    void Set(double hz, double gain, double freq)  // peaking filter, one octave wide
-    {
-        on = gain != 0 && hz < freq / 2;
-        double a = std::pow(10.0, gain / 40), w = 2 * kPi * hz / freq, alpha = std::sin(w) / (2 * 1.41421356);
-        double a0 = 1 + alpha / a;
-        b0 = (1 + alpha * a) / a0;
-        b1 = a1 = -2 * std::cos(w) / a0;
-        b2 = (1 - alpha * a) / a0;
-        a2 = (1 - alpha / a) / a0;
-    }
-    double Run(double x, int c)
-    {
-        double y = b0 * x + z1[c];
-        z1[c] = b1 * x - a1 * y + z2[c];
-        z2[c] = b2 * x - a2 * y;
-        return y;
-    }
-};
+using midnight_audio::Band;
 
 }  // namespace
 

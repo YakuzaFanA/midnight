@@ -4,6 +4,10 @@ BASS - provides the sound and playback (Windows and Linux)
   https://www.un4seen.com
   Free if you don't sell your software.
 
+BASSmix - resampling and stereo mixing (Windows and Linux)
+  https://www.un4seen.com
+  BASS non-commercial terms apply. The Linux .deb includes bass.txt and bassmix.txt.
+
 BASS WASAPI - exclusive output on Windows
   https://www.un4seen.com
   Free if you don't sell your software.

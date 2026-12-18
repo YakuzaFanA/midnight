@@ -4,7 +4,7 @@ Native Linux build using Qt 6 (`Qt6Widgets`, `Qt6Multimedia`) and the BASS audio
 
 ## Build
 
-On Ubuntu 24.04 use `dpkg-dev` (for packaging), `build-essential`, `pkg-config`, `patch`, `qt6-base-dev`, `qt6-multimedia-dev`, `python3`, and `ffmpeg`, plus the Windows build SDK path in `AIMP_SDK_CPP`. BASS is not in the repo: download `bass24-linux.zip` and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com (free for non-commercial use) and copy `bass.h` and the x86_64 `.so` files into `linux/bass/`:
+On Ubuntu 24.04 use `dpkg-dev` (for packaging), `build-essential`, `pkg-config`, `patch`, `qt6-base-dev`, `qt6-multimedia-dev`, `python3`, and `ffmpeg`, plus the Windows build SDK path in `AIMP_SDK_CPP`. BASS is not in the repo: download `bass24-linux.zip`, `bassmix24-linux.zip` and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com (free for non-commercial use) and copy `bass.h`, `bassmix.h`, `bass.txt`, `bassmix.txt` and the x86_64 `.so` files into `linux/bass/`:
 
 ```bash
 AIMP_SDK_CPP=/path/to/sdk/Sources/Cpp bash linux/build.sh
@@ -25,6 +25,7 @@ The default amd64 package is `linux/dist/midnight_1.3.0_amd64.deb`. Packaging im
 - Data directory defaults to `$XDG_DATA_HOME/Midnight` or `~/.local/share/Midnight` (override with `MIDNIGHT_DATA`).
 - Engine discovery checks `../../engine` relative to the binary, `../share/midnight`, and `/usr/share/midnight`, writing `engine_path.txt` on first run unless a valid one already exists.
 - Figtree fonts load from `fonts/` beside the binary or `/usr/share/midnight/fonts/`.
+- Run tests with a fresh profile. Set `export MIDNIGHT_DIR=$(mktemp -d)` and then `export MIDNIGHT_DATA="$MIDNIGHT_DIR"`.
 - Self-tests (offscreen and generated audio/sample data):
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --make-sample /tmp/midnight-sample`
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-library`
@@ -32,8 +33,10 @@ The default amd64 package is `linux/dist/midnight_1.3.0_amd64.deb`. Packaging im
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-click`
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio`
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --fixture linux/out/Home.png`
-  - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio /path/to/clip.flac` also checks the supplied clip through end of playback.
+  - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio /path/to/clip.flac` checks a queued handoff after a paused seek and plays the supplied clip to the end. Use a real song at a different sample rate from the 44.1 kHz tones.
   - `bash linux/test-audio-stall.sh` checks a refused connection and a blocked PulseAudio call without a sound card.
+
+With Crossfade off, the next decoder continues in the same output stream. With Crossfade on, the overlap is capped at half of either song. The equalizer uses the shared peaking filters and reserves headroom for boosts. The audio test measures both tones during the fade, checks the samples across a gapless join and verifies the 1 kHz cut and bypass.
 
 BASS runs in a child process. If the output disappears or playback stops advancing for three seconds, Midnight pauses and logs an error to stderr. Press Play to reconnect from the last reported position.
 
