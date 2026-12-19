@@ -125,6 +125,28 @@ class AutoLists(unittest.TestCase):
                 seen_ids.add(tid)
                 seen_songs.add(key)
 
+    def test_no_song_is_in_two_mixes_of_any_kind(self):
+        s = Store()
+        self.addCleanup(s.close)
+        for genre, bpm in (('ambient', 70), ('pop', 110), ('rock', 150)):
+            for i in range(200):
+                for copy in ('a', 'b'):
+                    s.upsert_track(f'{genre}{i}{copy}', title=f'{genre} {i}', artist=f'{genre} artist {i % 16}', genre=genre, bpm=bpm, duration=200)
+        for i in range(0, 60, 3):
+            for genre in ('ambient', 'pop', 'rock'):
+                for j in range(3):
+                    s.record_play(f'{genre}{i}a', 195, 200, NOW - DAY - j * 500)
+                    s.record_play(f'{genre}{i + 1}a', 195, 200, NOW - 60 * DAY - j * 500)
+        lists = autolists.build(s, TODAY, NOW)
+        self.assertEqual({p['kind'] for p in lists}, {'mood', 'daily', 'repeat', 'discover'})
+        by_id = {t['id']: t for t in s.tracks()}
+        seen = {}
+        for p in lists:
+            for tid in p['tracks']:
+                key = taste.song_key(by_id[tid])
+                self.assertNotIn(key, seen, f"{p['name']} and {seen.get(key)}")
+                seen[key] = p['name']
+
     def test_refresh_never_touches_tracks_or_plays(self):
         before = (self.store.tracks(), self.store.plays())
         autolists.refresh(self.store, TODAY, NOW)
@@ -161,12 +183,12 @@ class AutoLists(unittest.TestCase):
             s.upsert_track(f'p{i}', title=f'P {i}', artist=artist, genre='ambient', bpm=70 + (i % 6) * 5, duration=200)
             for j in range(3):
                 s.record_play(f'p{i}', 200, 200, NOW - j * 10)
-        for i in range(20):
+        for i in range(32):
             s.upsert_track(f'u{i}', title=f'U {i}', artist=f'Art{i % 14}', genre='ambient', bpm=72 + (i % 5) * 4, duration=200)
         daily = [p for p in autolists.build(s, TODAY, NOW) if p['kind'] == 'daily'][0]['tracks']
         self.assertGreaterEqual(len(daily), 30)
         self.assertLessEqual(len(daily), 50)
-        self.assertGreaterEqual(sum(1 for i in daily if i.startswith('u')), round(len(daily) * taste.EXPLORE_RATIO))
+        self.assertGreaterEqual(sum(1 for i in daily if i.startswith('u')), round(len(daily) * taste.DAILY_EXPLORE_RATIO) - 1)
         by_id = {t['id']: t for t in s.tracks()}
         artists = [(by_id[i].get('artist') or '').lower() for i in daily]
         self.assertLessEqual(artists.count('bigartist'), int(len(daily) * taste.ARTIST_CAP_RATIO))

@@ -93,6 +93,11 @@ class CoversTest(unittest.TestCase):
         covers.web_cover(self.dir, song, look=lambda a, b: self.fail(), look_song=look_song)
         self.assertEqual(calls, ['Megalovania'])  # looked up once
 
+    def test_a_compilation_that_finds_nothing_is_looked_up_by_song(self):
+        song = {'path': 'c.flac', 'artist': 'Weezer', 'title': 'Buddy Holly', 'album': 'Nu Rock'}
+        found = covers.web_cover(self.dir, song, look=lambda artist, album: '', look_song=lambda artist, title: 'https://x/y.jpg')
+        self.assertEqual(found, 'https://x/y.jpg')
+
     def test_fill_art_gives_songs_without_a_cover_their_web_cover_once(self):
         rows = {'own.flac': {'id': 'own.flac', 'art': 'own.jpg'},
                 'none.flac': {'id': 'none.flac', 'artist': 'A', 'album': 'B'},

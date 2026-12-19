@@ -67,8 +67,8 @@ RECT Painter::ActionPill(const wchar_t* label, float bx, float by, float bw, flo
     RECT rc = Rc(bx, by, bw, bh);
     RectF rf = F(rc);
     bool hover = Hover(rc);
-    Fill(rf, selected ? Theme{}.accent : hover ? Mix(t.surface2, t.text, 0.10) : t.surface2, bh * 0.5f);
-    Text(label, 13.0f, true, selected ? Theme{}.accentText : hover ? t.text : Mix(t.text, t.subtext, 0.15),
+    Fill(rf, selected ? t.accent : hover ? Mix(t.surface2, t.text, 0.10) : t.surface2, v.page_ == View::Page::Settings ? 6.0f : bh * 0.5f);
+    Text(label, 13.0f, true, selected ? t.accentText : hover ? t.text : Mix(t.text, t.subtext, 0.15),
          rf, StringAlignmentCenter, StringAlignmentCenter);
     AddHit(rc, true, nav, action, true);
     RECT clipped{};

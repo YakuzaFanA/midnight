@@ -3,7 +3,7 @@ import random
 import time
 from collections import Counter, defaultdict
 
-from taste import (ARTIST_CAP_RATIO, HOUR_MOOD_WEIGHT, MOOD_BY_LABEL, MOOD_ARTIST_CAP, MOODS, STRICT_CAP_ARTISTS,
+from taste import (ARTIST_CAP_RATIO, DAILY_EXPLORE_RATIO, HOUR_MOOD_WEIGHT, MOOD_BY_LABEL, MOOD_ARTIST_CAP, MOODS, STRICT_CAP_ARTISTS,
                    Taste, artist_key, dedupe_tracks, in_mood, play_weight, song_key, spread_key, track_genres)
 
 SIZE = 40
@@ -13,6 +13,7 @@ DAILY_MIN_TRACKS = 15      # in a big library, a Daily Mix shorter than this is 
 BIG_LIBRARY = 200
 MIX_MIN_ARTISTS = 4        # a genre or artist circle needs this many artists to make a Daily Mix
 SESSION_GAP = 30 * 60      # plays further apart than this belong to different listening sessions
+ONE_MIX_LIBRARY = 300      # from this many songs on, a song is in one made list only (lists may run short)
 CIRCLE_SIZE = 12           # artists a seed artist's Daily Mix draws from (the ones played most alongside it)
 CORE_CLUSTER_PARTNERS = 3  # seed + up to 3 related co-listened artists form the 2-4 artist core cluster
 REWIND_AFTER_DAYS = 30
@@ -256,8 +257,10 @@ def artist_mixes(taste, rng, hour, count, size, taken, used=()):
         artists = set(core + circle)
         cap = max(2, int(size * ARTIST_CAP_RATIO))
 
+        free = {t['id'] for t in _unused(taste.tracks, used_set, by_id)}   # songs no earlier list has
+
         def pool_capacity():
-            return sum(min(cap, len(by_artist[a])) for a in artists)
+            return sum(min(cap, sum(t['id'] in free for t in by_artist[a])) for a in artists)
 
         blocked_artists = artists | disliked | taken | {a for a, c in featured.items() if c >= 3}
         if len(artists) < MIX_MIN_ARTISTS or pool_capacity() < size:
@@ -290,7 +293,8 @@ def artist_mixes(taste, rng, hour, count, size, taken, used=()):
             if bonus:
                 extra_scores[t['id']] = bonus
 
-        tracks = taste.pick(pool, size, rng, hour=hour, strict_cap=True, extra_scores=extra_scores)
+        tracks = taste.pick(pool, size, rng, hour=hour, strict_cap=True, extra_scores=extra_scores,
+                            explore_ratio=DAILY_EXPLORE_RATIO)
         counts = Counter(_key(artist_name(by_id[i])) for i in tracks if artist_name(by_id[i]))
         if len(tracks) < daily_minimum(taste) or len(counts) < MIX_MIN_ARTISTS:
             continue
@@ -302,9 +306,9 @@ def artist_mixes(taste, rng, hour, count, size, taken, used=()):
     return mixes
 
 
-def discover_tracks(taste, rng, hour, size):
+def discover_tracks(taste, rng, hour, size, skip=None):
     """Songs never or rarely played (>30d ago) that favour the listener's top genres."""
-    unplayed = [t for t in taste.tracks if taste.is_discoverable(t)]
+    unplayed = [t for t in taste.tracks if taste.is_discoverable(t) and not (skip and skip(t))]
     unplayed_ids = {t['id'] for t in unplayed}
     last_play = {}
     for p in taste.plays:
@@ -316,7 +320,7 @@ def discover_tracks(taste, rng, hour, size):
     if len(unplayed) < size:
         for t in taste.tracks:
             tid = t['id']
-            if tid in unplayed_ids or taste.play_counts.get(tid, 0) != 1:
+            if tid in unplayed_ids or taste.play_counts.get(tid, 0) != 1 or (skip and skip(t)):
                 continue
             if (taste.now - last_play.get(tid, taste.now)) / 86400 <= REWIND_AFTER_DAYS:
                 continue
@@ -355,22 +359,39 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
     rng = random.Random(today.toordinal())
     lists = []
 
-    for mood in user_taste.moods_for_hour(hour):
-        tracks = user_taste.generate(mood, SIZE, rng, hour=hour)
+    # A song (or another copy of it) is in one of these lists only. They choose in this order: On Repeat and Repeat
+    # Rewind (what was really played), the Daily Mixes, the mood mixes, Discover. A small library has too few songs
+    # to go round, so there only the Daily Mixes keep apart.
+    big = len(user_taste.tracks) >= ONE_MIX_LIBRARY
+    used, used_songs = set(), set()
+
+    def claim(ids):
+        used.update(ids)
+        used_songs.update({song_key(by_id[i]) for i in ids if i in by_id} - {None})
+
+    def taken_already(t):
+        return t['id'] in used or song_key(t) in used_songs
+
+    repeat = on_repeat(
+        user_taste.plays, now, SIZE, allowed=allowed_ids, disliked=disliked_ids,
+        by_id=by_id, play_counts=user_taste.play_counts,
+    )
+    rewind = repeat_rewind(
+        user_taste.plays, now, SIZE, exclude=repeat,
+        allowed=allowed_ids, disliked=disliked_ids, by_id=by_id, play_counts=user_taste.play_counts,
+    )
+    repeats = []
+    for name, tracks in (('On Repeat', repeat), ('Repeat Rewind', rewind)):
         if len(tracks) >= MIN_TRACKS:
-            lists.append({
-                'name': mood_mix_name(mood),
-                'kind': 'mood',
-                'subtitle': '',
-                'tracks': tracks,
-            })
+            repeats.append({'name': name, 'kind': 'repeat', 'tracks': tracks})
+            if big:
+                claim(tracks)
 
     mixes = 0
     taken = set()
-    used = set()
     for _seed, tracks, subtitle in artist_mixes(user_taste, rng, hour, DAILY_MIXES, SIZE, taken, used):
         mixes += 1
-        used |= set(tracks)
+        claim(tracks)
         lists.append({'name': f'Daily Mix {mixes}', 'kind': 'daily', 'subtitle': subtitle, 'tracks': tracks})
         taken.update(a for a, _ in Counter(_key(artist_name(by_id[i])) for i in tracks if artist_name(by_id[i])).most_common(1))
 
@@ -390,11 +411,12 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
             fresh_artists = {_key(artist_name(t)) for t in by_genre[genre] if artist_name(t)} - taken
             if len(fresh_artists) < MIX_MIN_ARTISTS:
                 continue
-            tracks = user_taste.pick(_unused(by_genre[genre], used, by_id), SIZE, rng, hour=hour, strict_cap=True)
+            tracks = user_taste.pick(_unused(by_genre[genre], used, by_id), SIZE, rng, hour=hour, strict_cap=True,
+                                     explore_ratio=DAILY_EXPLORE_RATIO)
             if len(tracks) < daily_minimum(user_taste):
                 continue
             mixes += 1
-            used |= set(tracks)
+            claim(tracks)
             taken.update(_key(artist_name(by_id[i])) for i in tracks if artist_name(by_id[i]))
             lists.append({
                 'name': f'Daily Mix {mixes}',
@@ -403,20 +425,22 @@ def build(store, today, now=None, hour=None, data_dir=None, force=False):
                 'tracks': tracks,
             })
 
-    repeat = on_repeat(
-        user_taste.plays, now, SIZE, allowed=allowed_ids, disliked=disliked_ids,
-        by_id=by_id, play_counts=user_taste.play_counts,
-    )
-    lists.append({'name': 'On Repeat', 'kind': 'repeat', 'tracks': repeat})
+    moods = []
+    for mood in user_taste.moods_for_hour(hour):
+        tracks = user_taste.generate(mood, SIZE, rng, hour=hour, skip=taken_already if big else None)
+        if len(tracks) >= MIN_TRACKS:
+            claim(tracks)
+            moods.append({
+                'name': mood_mix_name(mood),
+                'kind': 'mood',
+                'subtitle': '',
+                'tracks': tracks,
+            })
 
-    rewind = repeat_rewind(
-        user_taste.plays, now, SIZE, exclude=repeat,
-        allowed=allowed_ids, disliked=disliked_ids, by_id=by_id, play_counts=user_taste.play_counts,
-    )
-    if len(rewind) >= MIN_TRACKS:
-        lists.append({'name': 'Repeat Rewind', 'kind': 'repeat', 'tracks': rewind})
-
-    lists.append({'name': 'Discover', 'kind': 'discover', 'tracks': discover_tracks(user_taste, rng, hour, SIZE)})
+    discover = discover_tracks(user_taste, rng, hour, SIZE, skip=taken_already if big else None)
+    # shown in the same order as before: mood mixes, Daily Mixes, the repeats, Discover
+    lists = moods + lists + repeats
+    lists.append({'name': 'Discover', 'kind': 'discover', 'tracks': discover})
 
     return [p for p in lists if len(p['tracks']) >= MIN_TRACKS]
 

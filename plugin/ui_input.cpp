@@ -137,7 +137,7 @@ bool View::MouseMove(int x, int y, Action* action)
     if (drag_ == Drag::Setting) {
         bool changed = SetDraggedSetting(x, y);
         if (action && changed)
-            *action = {Action::ChangeSound};
+            *action = {drag_setting_ >= kDragColor ? Action::ChangeTheme : Action::ChangeSound};
         return changed;
     }
     bool startedRowDrag = false;
@@ -679,12 +679,86 @@ bool View::ClickHit(const Hit& hit, int x, int y, Action* action)
     case Nav::DragSetting:
         drag_ = Drag::Setting;
         drag_setting_ = hit.action.track;
+        if (drag_setting_ >= 0 && drag_setting_ < 20) {
+            eq_selected_ = drag_setting_;
+            eq_press_x_ = x;
+        }
         SetDraggedSetting(x, y);
-        *action = {Action::ChangeSound};
+        *action = {drag_setting_ >= kDragColor ? Action::ChangeTheme : Action::ChangeSound};
         return true;
     case Nav::EqualizerPreset:
         settings_.bands = kEqualizerPresets[hit.action.track].bands;
+        settings_.eqHz = SettingsState{}.eqHz;
+        settings_.eqQ = SettingsState{}.eqQ;
+        settings_.eqType = SettingsState{}.eqType;
+        settings_.eqCount = SettingsState{}.eqCount;
+        eq_selected_ = 0;
         settings_.equalizer = true;
+        *action = {Action::ChangeSound};
+        return true;
+    case Nav::SettingsTab:
+        if (settings_tab_ != hit.action.track) {
+            settings_tab_ = hit.action.track;
+            Wheel(100000);  // the other tab starts at its top
+        }
+        return true;
+    case Nav::CycleEqShape: {
+        const int i = std::max(0, std::min(settings_.eqCount - 1, eq_selected_));
+        settings_.eqType[i] = (settings_.eqType[i] + 1) % 3;
+        settings_.eqQ[i] = settings_.eqType[i] ? 0.70710678f : 1.41421356f;
+        *action = {Action::ChangeSound};
+        return true;
+    }
+    case Nav::AddEqPoint: {
+        const RECT& graph = setting_eq_graph_rect_;
+        if (settings_.eqCount >= 20 || graph.right <= graph.left)
+            return false;
+        const int i = settings_.eqCount++;
+        const double across = std::max(0.0, std::min(1.0, (double)(x - graph.left) / (graph.right - graph.left)));
+        settings_.eqHz[i] = (float)std::round(20.0 * std::pow(1000.0, across));
+        settings_.eqQ[i] = midnight_audio::kPeakQ;
+        settings_.eqType[i] = midnight_audio::kPeak;
+        settings_.bands[i] = 0;
+        settings_.bands[i] = EqGainFor(i, EqDb(y));
+        settings_.equalizer = true;
+        eq_selected_ = drag_setting_ = i;  // and it can be dragged straight away
+        eq_press_x_ = x;
+        drag_ = Drag::Setting;
+        *action = {Action::ChangeSound};
+        return true;
+    }
+    case Nav::RemoveEqPoint: {
+        const int gone = eq_selected_;
+        if (gone < 10 || gone >= settings_.eqCount)
+            return false;
+        for (int i = gone; i + 1 < settings_.eqCount; ++i) {
+            settings_.eqHz[i] = settings_.eqHz[i + 1];
+            settings_.eqQ[i] = settings_.eqQ[i + 1];
+            settings_.eqType[i] = settings_.eqType[i + 1];
+            settings_.bands[i] = settings_.bands[i + 1];
+        }
+        const int last = --settings_.eqCount;
+        settings_.eqHz[last] = SettingsState{}.eqHz[last];
+        settings_.eqQ[last] = midnight_audio::kPeakQ;
+        settings_.eqType[last] = midnight_audio::kPeak;
+        settings_.bands[last] = 0;
+        eq_selected_ = gone - 1;
+        *action = {Action::ChangeSound};
+        return true;
+    }
+    case Nav::ColorTarget:
+        color_target_ = hit.action.track;
+        return true;
+    case Nav::ResetColors:
+        theme = Theme{};
+        *action = {Action::ChangeTheme};
+        return true;
+    case Nav::ToggleDither:
+        settings_.dither = !settings_.dither;
+        *action = {Action::ChangeSound};
+        return true;
+    case Nav::ToggleAutoPreamp:
+        settings_.autoPreamp = !settings_.autoPreamp;
         *action = {Action::ChangeSound};
         return true;
     case Nav::ToggleLevelling:

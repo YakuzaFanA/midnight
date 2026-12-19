@@ -2,6 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "../app/audio_band.h"
 #include <windows.h>
 
 #include <cmath>
@@ -91,6 +92,10 @@ struct Theme {
 
 // Reads the same theme.json the theme picker saves. Unknown or invalid values keep the defaults.
 void ApplyThemeJson(const std::string& json, Theme& theme);
+std::string ThemeJson(const Theme& theme);
+// Sets the accent (target 0) or the background (target 1) from a hue 0-360, saturation 0-1 and brightness 0-1, and
+// works out the colours that depend on it so text stays readable.
+void PickThemeColor(Theme& theme, int target, const double hsv[3]);
 
 struct LyricLine {
     int timeMs = 0;  // milliseconds from track start; unused for plain lyrics
@@ -170,6 +175,7 @@ struct Action {
         AddMusicFolder,
         RemoveMusicFolder,
         ChangeSound,  // crossfade length, volume levelling, equalizer gains or start with Windows: see settings()
+        ChangeTheme,  // the theme was edited: save it
         AddSongs,
         AddSongsFolder,
         SelectOutput,
@@ -205,6 +211,7 @@ struct NowPlaying {
     bool shuffle = false;
     bool repeat = false;
     ShuffleMode shuffleMode = ShuffleMode::Off;
+    std::wstring levelNote;  // what volume levelling is doing to this song
 };
 
 struct DjState {
@@ -234,7 +241,14 @@ struct SettingsState {
     double crossfadeSeconds = 5.0;
     bool levelling = true;  // every song about equally loud
     int visualizerSync = 0;  // ms the bars are shifted later (+) or earlier (-); -60..120
-    std::array<float, 10> bands{};  // equalizer gains in dB, 31 Hz to 16 kHz
+    float preamp = 0;  // dB ahead of the equalizer
+    bool dither = true;  // noise shaping of changed sound on 16 and 24-bit exclusive devices
+    bool autoPreamp = true;  // turned down by the loudest boost so nothing clips
+    std::array<float, 20> eqHz = midnight_audio::DefaultHz();  // where each point sits
+    std::array<float, 20> eqQ = midnight_audio::DefaultQ();
+    int eqCount = 10;  // points in use: the ten bands and any the listener added
+    std::array<int, 20> eqType{};  // 0 peak, 1 low shelf, 2 high shelf
+    std::array<float, 20> bands{};  // equalizer gains in dB, 31 Hz to 16 kHz
     bool startWithWindows = false;
 };
 
@@ -459,6 +473,9 @@ private:
 class View {
 public:
     enum class Page { Home, Search, Playlist, Liked, Dj, Settings, Album, Artist, Visualizer, PhoneSync, Stats };
+    // What is being dragged on the Settings page, besides the equalizer points, which are numbered 0-19
+    static constexpr int kDragFade = 100, kDragSync = 101, kDragPreamp = 102, kDragWidth = 103;
+    static constexpr int kDragColor = 104;  // the colour wheel, and the one after it the brightness slider
     enum class RightPanel { None, NowPlaying, Queue, Connect };
     enum class LibraryFilter { All, Playlists, Albums, Artists, Mixes };
     enum class LibrarySort { Recents, Alphabetical };
@@ -731,6 +748,14 @@ public:
     const RECT& setting_add_folder_rect() const { return setting_add_folder_rect_; }
     const RECT& setting_fade_rect() const { return setting_fade_rect_; }
     const RECT& setting_sync_rect() const { return setting_sync_rect_; }
+    const RECT& setting_tab_rect(int tab) const { return setting_tab_rects_[tab]; }
+    const RECT& setting_dither_rect() const { return setting_dither_rect_; }
+    const RECT& setting_eq_graph_rect() const { return setting_eq_graph_rect_; }
+    const RECT& setting_color_rect(int part) const { return setting_color_rects_[part]; }  // 0 wheel, 1 brightness
+    const RECT& setting_color_target_rect(int target) const { return setting_color_target_rects_[target]; }
+    const RECT& setting_color_reset_rect() const { return setting_color_reset_rect_; }
+    const RECT& setting_width_rect() const { return setting_width_rect_; }
+    const RECT& setting_remove_rect() const { return setting_remove_rect_; }
     const RECT& setting_band_rect(int band) const { return setting_band_rects_[band]; }
     const std::vector<RECT>& setting_remove_folder_rects() const { return setting_remove_folder_rects_; }
     using Spectrum = std::array<float, 32>;
@@ -818,6 +843,14 @@ private:
         EqualizerPreset,
         ToggleStartWithWindows,
         ToggleLevelling,
+        ToggleAutoPreamp,
+        ToggleDither,
+        SettingsTab,
+        ColorTarget,
+        ResetColors,
+        CycleEqShape,
+        AddEqPoint,
+        RemoveEqPoint,
         OpenLibrary,
         AddSongs,
         AddSongsFolder,
@@ -1150,6 +1183,17 @@ private:
     RECT avatar_rect_{};
     RECT setting_crossfade_rect_{};
     RECT setting_equalizer_rect_{};
+    RECT setting_preamp_rect_{};
+    RECT setting_color_rects_[2]{}, setting_color_target_rects_[2]{}, setting_color_reset_rect_{};
+    int color_target_ = 0;  // 0 accent, 1 background
+    double color_hsv_[3]{};  // kept beside the colour, so a grey or black keeps its hue on the sliders
+    void SyncColorSliders();
+    RECT setting_width_rect_{}, setting_eq_graph_rect_{}, setting_dither_rect_{}, setting_tab_rects_[2]{};
+    int settings_tab_ = 0;  // 0 General, 1 DSP
+    double EqDb(int y) const;  // the dB at this height of the graph
+    float EqGainFor(int point, double db) const;  // the gain that puts this point's dot at that height
+    int eq_selected_ = 0;   // the equalizer point the width and shape controls act on
+    int eq_press_x_ = 0;    // where a drag of it began; -100000 once it has moved sideways
     RECT setting_exclusive_rect_{};
     RECT setting_dj_rect_{};
     RECT setting_animations_rect_{};
@@ -1159,8 +1203,9 @@ private:
     RECT setting_add_folder_rect_{};
     RECT setting_fade_rect_{};
     RECT setting_sync_rect_{};
-    RECT setting_band_rects_[10]{};
-    int drag_setting_ = -1;  // the slider being dragged: 0-9 an equalizer band, 10 the crossfade length, 11 the visualizer sync
+    RECT setting_band_rects_[20]{};
+    RECT setting_remove_rect_{};
+    int drag_setting_ = -1;  // the slider being dragged: an equalizer point (0-19) or one of the kDrag values
     bool SetDraggedSetting(int x, int y);
     std::vector<RECT> setting_remove_folder_rects_;
     RECT add_songs_rect_{};

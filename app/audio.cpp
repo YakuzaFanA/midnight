@@ -1,6 +1,8 @@
 // One output stream pulls sound from the current song, and from the next one when it ends or fades.
 #define NOMINMAX
 #include "audio.h"
+#include "audio_band.h"
+#include "loudness.h"
 
 #include <bass.h>
 #include <bassloud.h>
@@ -154,6 +156,48 @@ struct Wasapi {
 };
 #undef WASAPI_FUNCTIONS
 
+loudness::Cache loudnessCache;
+
+// The multiplier that brings a song to the target without going past full scale
+double LevelGain(double gainDb, double peak)
+{
+    // shortcut: a tag without a peak is never boosted, since nothing says how much room it has
+    return std::min(std::pow(10.0, gainDb / 20), peak > 0 ? 1.0 / peak : 1.0);
+}
+
+double TagGain(const loudness::Tags& tags) { return LevelGain(tags.Gain() + (kTargetLoudness + 18.0), tags.Peak()); }
+
+// Decodes the whole file. False when cancelled, unreadable or silent.
+bool MeasureFile(const std::wstring& path, const std::atomic<bool>& cancel, double& lufs, double& peak)
+{
+    HSTREAM copy = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_UNICODE);
+    if (!copy)
+        return false;
+    HLOUDNESS meter = BASS_Loudness_Start(copy, BASS_LOUDNESS_INTEGRATED | BASS_LOUDNESS_PEAK, 0);
+    std::vector<float> buffer(1 << 15);
+    DWORD got = 0;
+    while (!cancel && got != (DWORD)-1)
+        got = BASS_ChannelGetData(copy, buffer.data(), (DWORD)(buffer.size() * sizeof(float)));
+    float loudest = 0, level = 0;
+    const bool done = !cancel && BASS_Loudness_GetLevel(meter, BASS_LOUDNESS_INTEGRATED, &level) && level > -70 &&
+                      BASS_Loudness_GetLevel(meter, BASS_LOUDNESS_PEAK, &loudest) && loudest > 0;
+    BASS_Loudness_Stop(meter);
+    BASS_StreamFree(copy);
+    lufs = level;
+    peak = loudest;
+    return done;
+}
+
+loudness::Tags FileTags(HSTREAM stream)
+{
+    loudness::Tags tags;
+    loudness::ReadList(tags, BASS_ChannelGetTags(stream, BASS_TAG_OGG));
+    loudness::ReadList(tags, BASS_ChannelGetTags(stream, BASS_TAG_APE));
+    loudness::ReadList(tags, BASS_ChannelGetTags(stream, BASS_TAG_MP4));
+    loudness::ReadId3v2(tags, BASS_ChannelGetTags(stream, BASS_TAG_ID3V2));
+    return tags;
+}
+
 // A song decoded to stereo at the output's rate
 struct Track {
     HSTREAM source = 0, mixer = 0;
@@ -166,6 +210,7 @@ struct Track {
     QWORD frames = 0;  // read since `start`
     bool asked = false;  // NeedNext was posted
     std::atomic<double> levelled{kUnmeasuredGain};
+    std::atomic<bool> known{false};  // `levelled` came from tags, the cache or measuring
     std::atomic<bool> closing{false};
     double gain = 0;  // what is applied now, moving towards `levelled`; 0 before the first sound
     std::thread measuring;
@@ -178,7 +223,15 @@ struct Track {
         mixer = CreateMixer(freq);
         if (ConnectMixer(mixer))
             length = std::max(0.0, BASS_ChannelBytes2Seconds(source, BASS_ChannelGetLength(source, BASS_POS_BYTE)));
-        if (length > 0)
+        if (length <= 0)
+            return;
+        const loudness::Tags tags = FileTags(source);
+        double lufs = 0, peak = 0;
+        if (tags.Any())
+            levelled = TagGain(tags), known = true;
+        else if (loudnessCache.Find(path, lufs, peak))
+            levelled = LevelGain(kTargetLoudness - lufs, peak), known = true;
+        else
             measuring = std::thread([this, path] { Measure(path); });
     }
     ~Track()
@@ -238,18 +291,12 @@ struct Track {
     }
     void Measure(const std::wstring& path)
     {
-        HSTREAM copy = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_UNICODE);
-        HLOUDNESS meter = BASS_Loudness_Start(copy, BASS_LOUDNESS_INTEGRATED | BASS_LOUDNESS_PEAK, 0);
-        std::vector<float> buffer(1 << 15);
-        DWORD got = 0;
-        while (!closing && got != (DWORD)-1)
-            got = BASS_ChannelGetData(copy, buffer.data(), (DWORD)(buffer.size() * sizeof(float)));
-        float loudness = 0, peak = 0;
-        if (!closing && BASS_Loudness_GetLevel(meter, BASS_LOUDNESS_INTEGRATED, &loudness) && loudness > -70 &&
-            BASS_Loudness_GetLevel(meter, BASS_LOUDNESS_PEAK, &peak) && peak > 0)
-            levelled = std::min(std::pow(10.0, (kTargetLoudness - loudness) / 20), 1.0 / peak);  // never into distortion
-        BASS_Loudness_Stop(meter);
-        BASS_StreamFree(copy);
+        double lufs = 0, peak = 0;
+        if (MeasureFile(path, closing, lufs, peak)) {
+            levelled = LevelGain(kTargetLoudness - lufs, peak);  // never into distortion
+            known = true;
+            loudnessCache.Add(path, lufs, peak);
+        }
     }
     double Decoded(DWORD rate) const { return start + (double)frames / rate; }
     bool CanTryExclusive() const { return format.freq && Fits(format.freq, BASS_WASAPI_FORMAT_FLOAT); }
@@ -318,29 +365,7 @@ struct Track {
     }
 };
 
-struct Band {
-    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double z1[2] = {}, z2[2] = {};
-    bool on = false;
-
-    void Set(double hz, double gain, double freq)  // peaking filter, one octave wide
-    {
-        on = gain != 0 && hz < freq / 2;
-        double a = std::pow(10.0, gain / 40), w = 2 * kPi * hz / freq, alpha = std::sin(w) / (2 * 1.41421356);
-        double a0 = 1 + alpha / a;
-        b0 = (1 + alpha * a) / a0;
-        b1 = a1 = -2 * std::cos(w) / a0;
-        b2 = (1 - alpha * a) / a0;
-        a2 = (1 - alpha / a) / a0;
-    }
-    double Run(double x, int c)
-    {
-        double y = b0 * x + z1[c];
-        z1[c] = b1 * x - a1 * y + z2[c];
-        z2[c] = b2 * x - a2 * y;
-        return y;
-    }
-};
+using midnight_audio::Band;
 
 }  // namespace
 
@@ -357,6 +382,10 @@ struct Audio::Impl {
     HSTREAM out = 0;
     DWORD freq = 44100;
     std::unique_ptr<Track> current, next, leaving;  // leaving is fading out under current
+    std::vector<float> voice;  // a spoken line, mono; mixed over the exclusive output (Fill, with the stream locked)
+    DWORD voiceRate = 0;
+    double voicePos = 0;  // in frames of voice
+    bool voiceOn = false;
     std::deque<std::pair<std::chrono::steady_clock::time_point, std::array<float, Audio::kSpectrum>>> spectra;  // what Spectrum() has seen
     double crossfade = 0;
     int spectrumDelayMs = 80;  // the bars show what was heard this long ago; the Visualizer sync setting moves it
@@ -365,9 +394,130 @@ struct Audio::Impl {
     LONG serial = 0;
     bool paused = false;
     bool level = true;
+
+    Impl()
+    {
+        for (int i = 0; i < kBands; ++i)
+            wanted_[i].hz = midnight_audio::DefaultHz()[i];
+    }
+    std::thread scan;  // measures the library ahead of time, one song after another
+    std::atomic<bool> stopScan{false}, scanning{false};
+
+    void StopScan()
+    {
+        stopScan = true;
+        if (scan.joinable())
+            scan.join();
+        stopScan = false;
+    }
+    void Scan(std::vector<std::wstring> paths)
+    {
+        // Background mode lowers both processor and disk priority, so it stays out of the way of games and playback
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        for (const std::wstring& path : paths) {
+            if (stopScan)
+                break;
+            double lufs = 0, peak = 0;
+            if (loudnessCache.Find(path, lufs, peak))
+                continue;
+            const HSTREAM stream = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE | BASS_UNICODE);
+            if (!stream)
+                continue;
+            const bool tagged = FileTags(stream).Any();
+            BASS_StreamFree(stream);
+            if (!tagged && MeasureFile(path, stopScan, lufs, peak))
+                loudnessCache.Add(path, lufs, peak);
+        }
+        scanning = false;
+    }
     float volume = 1;
     Band bands[kBands];
-    double headroom = 1;
+    struct Point {
+        double hz = 0, gain = 0, q = midnight_audio::kPeakQ;
+        int type = midnight_audio::kPeak;
+    };
+    Point wanted_[kBands], heard_[kBands];  // where each point is meant to be, and where its filter is now
+    std::array<float, kBands> gains{};
+    bool gliding = false;
+    bool dither = true;
+
+    // Moves the filters a little toward their points, so a dragged point never clicks
+    void Glide()
+    {
+        gliding = false;
+        for (int i = 0; i < kBands; ++i) {
+            Point& now = heard_[i];
+            const Point& to = wanted_[i];
+            if (now.hz == to.hz && now.gain == to.gain && now.q == to.q && now.type == to.type)
+                continue;
+            auto toward = [](double& value, double target) {
+                value += (target - value) * 0.1;
+                if (std::fabs(target - value) <= 0.002 * std::max(1.0, std::fabs(target)))
+                    value = target;
+            };
+            toward(now.hz, to.hz), toward(now.gain, to.gain), toward(now.q, to.q);
+            now.type = to.type;
+            bands[i].Set(now.hz, now.gain, freq, now.q, now.type);
+            gliding = true;
+        }
+    }
+    // After any change: the targets, and the room Auto-Preamp has to leave for the curve's highest point
+    void AimEqualizer()
+    {
+        Band curve[kBands];
+        for (int i = 0; i < kBands; ++i) {
+            wanted_[i].gain = equalizing ? gains[i] : 0;
+            if (!heard_[i].hz)
+                heard_[i] = {wanted_[i].hz, heard_[i].gain, wanted_[i].q, wanted_[i].type};
+            curve[i].Set(wanted_[i].hz, wanted_[i].gain, freq, wanted_[i].q, wanted_[i].type);
+        }
+        loudestBoost = midnight_audio::CurvePeakDb(curve, freq);
+        gliding = true;
+        AimHeadroom();
+    }
+    double headroom = 1;  // what every sample is multiplied by ahead of the equalizer; it slides towards headroomTarget
+    double headroomTarget = 1;
+    double preamp = 0, loudestBoost = 0;  // dB
+    bool autoPreamp = true, equalizing = false;
+    double limit = 1;  // the limiter's gain; 1 while nothing would clip
+    float ditherStep = 0;  // one step of a 16 or 24-bit exclusive device
+    uint32_t noise = 0x9E3779B9;
+
+    float Noise()  // -0.5..0.5 (xorshift)
+    {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        return noise * (1.0f / 4294967296.0f) - 0.5f;
+    }
+    // Turns the sound down just enough, at once, where it would go past full scale, and lets go over about 50 ms.
+    // shortcut: no look-ahead, so a hard peak is shaved rather than eased into
+    void Limit(float* buffer, DWORD count)
+    {
+        for (DWORD i = 0; i < count; ++i) {
+            float* frame = buffer + i * 2;
+            const double peak = std::max(std::fabs(frame[0]), std::fabs(frame[1]));
+            if (peak * limit > 1)
+                limit = 1 / peak;
+            else if (limit < 1)
+                limit = std::min(1.0, limit + (1 - limit) * 0.0005 + 1e-6);
+            if (limit < 1) {
+                frame[0] = (float)(frame[0] * limit);
+                frame[1] = (float)(frame[1] * limit);
+            }
+        }
+    }
+    // Only for samples that were changed: untouched ones go to the device bit for bit
+    void Dither(float* buffer, DWORD count)
+    {
+        for (DWORD s = 0; s < count * 2; ++s)
+            buffer[s] = std::clamp(buffer[s] + (Noise() + Noise()) * ditherStep, -1.0f, 1.0f);
+    }
+
+    void AimHeadroom()
+    {
+        headroomTarget = equalizing ? std::pow(10.0, (preamp - (autoPreamp ? loudestBoost : 0)) / 20) : 1;
+    }
     std::vector<float> scratch;
     Wasapi wasapi;
     bool exclusive = false;
@@ -419,6 +569,22 @@ struct Audio::Impl {
         leaving.reset();
         silent = 0;
         paused = false;
+    }
+
+    void MixVoice(float* buffer, DWORD wanted, DWORD rate)
+    {
+        const double step = (double)voiceRate / rate;
+        for (DWORD i = 0; voiceOn && i < wanted; ++i, voicePos += step) {
+            const size_t at = (size_t)voicePos;
+            if (at + 1 >= voice.size()) {
+                voiceOn = false;
+                break;
+            }
+            const float frac = (float)(voicePos - at);
+            const float s = voice[at] + (voice[at + 1] - voice[at]) * frac;
+            for (DWORD c = i * 2; c < i * 2 + 2; ++c)
+                buffer[c] = std::clamp(buffer[c] + s, -1.0f, 1.0f);
+        }
     }
 
     DWORD Fill(float* buffer, DWORD wanted, bool exclusiveOutput = false)
@@ -473,14 +639,22 @@ struct Audio::Impl {
                 buffer[i * 2] *= exclusiveGain;
                 buffer[i * 2 + 1] *= exclusiveGain;
             }
+            const bool voicing = voiceOn;
+            MixVoice(buffer, wanted, rate);
+            if (dither && ditherStep && (voicing || exclusiveGain != 1 || (current && current->resampler)))
+                Dither(buffer, voicing ? wanted : done);
         } else {
             for (DWORD s = 0; s < wanted * 2; ++s) {
+                if (gliding && s % 64 == 0)
+                    Glide();
+                headroom += (headroomTarget - headroom) * 0.001;  // about 10 ms, so a dragged slider never clicks
                 double x = buffer[s] * headroom;
                 for (Band& band : bands)
                     if (band.on)
                         x = band.Run(x, s & 1);
                 buffer[s] = (float)x;
             }
+            Limit(buffer, wanted);
         }
 
         // The end is told once the last of the song has been heard; a next song given before then still plays
@@ -661,6 +835,8 @@ struct Audio::Impl {
             output = {};
             return false;
         }
+        ditherStep = output.format == BASS_WASAPI_FORMAT_16BIT ? 1.0f / 32768 :
+                     output.format == BASS_WASAPI_FORMAT_24BIT ? 1.0f / 8388608 : 0;
         followsDefault = device == -1;
         exclusiveDevice = openedDevice;
         exclusiveGain = volume;
@@ -760,6 +936,7 @@ bool Audio::Open(HWND window, UINT message, const std::wstring& deviceName, bool
 
 void Audio::Close()
 {
+    impl_->StopScan();  // before BASS goes away
     if (!impl_->out)
         return;
     impl_->Clear();
@@ -820,6 +997,67 @@ bool Audio::SetNext(const std::wstring& path)
     Impl::Lock lock(*impl_);
     std::swap(impl_->next, track);
     return ok;
+}
+
+bool Audio::PlayVoice(const std::wstring& path)
+{
+    if (!impl_ || !Playing() || impl_->paused || !ExclusiveActive())
+        return false;
+    HSTREAM stream = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_UNICODE);
+    if (!stream)
+        return false;
+    BASS_CHANNELINFO info{};
+    std::vector<float> mono;
+    const QWORD bytes = BASS_ChannelGetLength(stream, BASS_POS_BYTE);
+    bool ok = BASS_ChannelGetInfo(stream, &info) && info.chans > 0 && bytes != (QWORD)-1 && bytes < 64u * 1024 * 1024;
+    if (ok) {
+        std::vector<float> all(bytes / sizeof(float));
+        const DWORD got = BASS_ChannelGetData(stream, all.data(), (DWORD)(all.size() * sizeof(float)));
+        ok = got != (DWORD)-1;
+        if (ok) {
+            all.resize(got / sizeof(float));
+            mono.assign(all.size() / info.chans, 0.0f);
+            for (size_t f = 0; f < mono.size(); ++f) {
+                float sum = 0;
+                for (DWORD c = 0; c < info.chans; ++c)
+                    sum += all[f * info.chans + c];
+                mono[f] = sum / info.chans;
+            }
+        }
+    }
+    BASS_StreamFree(stream);
+    if (!ok || mono.size() < 2)
+        return false;
+    Audio::Impl::Lock lock(*impl_);
+    impl_->voice = std::move(mono);
+    impl_->voiceRate = info.freq;
+    impl_->voicePos = 0;
+    impl_->voiceOn = true;
+    return true;
+}
+
+void Audio::StopVoice()
+{
+    if (!impl_)
+        return;
+    Audio::Impl::Lock lock(*impl_);
+    impl_->voiceOn = false;
+}
+
+bool Audio::VoicePlaying() const
+{
+    if (!impl_)
+        return false;
+    Audio::Impl::Lock lock(*impl_);
+    return impl_->voiceOn;
+}
+
+double Audio::VoicePosition() const
+{
+    if (!impl_)
+        return 0;
+    Audio::Impl::Lock lock(*impl_);
+    return impl_->voiceRate ? impl_->voicePos / impl_->voiceRate : 0;
 }
 
 void Audio::Pause()
@@ -920,6 +1158,32 @@ void Audio::SetVolume(float level)
         BASS_ChannelSlideAttribute(impl_->out, BASS_ATTRIB_VOL, level, kVolumeSlideMs);
 }
 
+void Audio::SetLoudnessCache(const std::wstring& file) { loudnessCache.Open(file); }
+
+bool Audio::LevelDb(double& db, bool& measuring) const
+{
+    if (ExclusiveActive())
+        return false;
+    Impl::Lock lock(*impl_);
+    if (!impl_->level || !impl_->current)
+        return false;
+    measuring = !impl_->current->known;
+    const double gain = impl_->current->levelled;
+    db = gain > 0 ? 20 * std::log10(gain) : 0;
+    return true;
+}
+
+void Audio::ScanLibrary(std::vector<std::wstring> paths)
+{
+    impl_->StopScan();
+    if (paths.empty() || !impl_->out)
+        return;
+    impl_->scanning = true;
+    impl_->scan = std::thread(&Impl::Scan, impl_.get(), std::move(paths));
+}
+
+bool Audio::Scanning() const { return impl_->scanning; }
+
 void Audio::SetLevelling(bool on)
 {
     Impl::Lock lock(*impl_);
@@ -941,13 +1205,35 @@ void Audio::SetSpectrumDelay(int ms)
 void Audio::SetEqualizer(bool on, const std::array<float, kBands>& gains)
 {
     Impl::Lock lock(*impl_);
-    double loudest = 0;
+    impl_->gains = gains;
+    impl_->equalizing = on;
+    impl_->AimEqualizer();
+}
+
+void Audio::SetEqualizerShape(const std::array<float, kBands>& hz, const std::array<float, kBands>& q,
+                              const std::array<int, kBands>& types)
+{
+    Impl::Lock lock(*impl_);
     for (int i = 0; i < kBands; ++i) {
-        double gain = on ? gains[i] : 0;
-        impl_->bands[i].Set(31.25 * (1 << i), gain, impl_->freq);
-        loudest = std::max(loudest, gain);
+        impl_->wanted_[i].hz = std::clamp(hz[i], 20.0f, 20000.0f);
+        impl_->wanted_[i].q = std::clamp(q[i], 0.2f, 10.0f);
+        impl_->wanted_[i].type = std::clamp(types[i], 0, 2);
     }
-    impl_->headroom = std::pow(10.0, -loudest / 20);  // so a boosted band does not distort
+    impl_->AimEqualizer();
+}
+
+void Audio::SetDither(bool on)
+{
+    Impl::Lock lock(*impl_);
+    impl_->dither = on;
+}
+
+void Audio::SetPreamp(float db, bool automatic)
+{
+    Impl::Lock lock(*impl_);
+    impl_->preamp = std::clamp(db, -12.0f, 12.0f);
+    impl_->autoPreamp = automatic;
+    impl_->AimHeadroom();
 }
 
 // Each part of the spectrum is read through a window that suits it: the bass needs a long one to be told apart, while a

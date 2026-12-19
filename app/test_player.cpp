@@ -59,12 +59,23 @@ void Audio::SetVolume(float) {}
 void Audio::SetCrossfade(double) {}
 void Audio::SetSpectrumDelay(int) {}
 void Audio::SetLevelling(bool) {}
+void Audio::SetPreamp(float, bool) {}
+void Audio::SetDither(bool) {}
+void Audio::SetEqualizerShape(const std::array<float, kBands>&, const std::array<float, kBands>&, const std::array<int, kBands>&) {}
+bool Audio::LevelDb(double&, bool&) const { return false; }
+void Audio::ScanLibrary(std::vector<std::wstring>) {}
+bool Audio::Scanning() const { return false; }
+void Audio::SetLoudnessCache(const std::wstring&) {}
 void Audio::SetEqualizer(bool, const std::array<float, kBands>&) {}
 static bool g_exclusive = false;
 static LPARAM g_outputSession = 0;
 void Audio::SetExclusive(bool on) { g_exclusive = on; }
 bool Audio::ExclusiveAvailable() const { return true; }
 bool Audio::ExclusiveActive() const { return g_exclusive; }
+bool Audio::PlayVoice(const std::wstring&) { return false; }
+void Audio::StopVoice() {}
+bool Audio::VoicePlaying() const { return false; }
+double Audio::VoicePosition() const { return 0; }
 void Audio::OnExclusiveDeviceChange(LPARAM session) { g_outputSession = session; }
 std::vector<std::wstring> Audio::Devices() const { return {L"Headphones"}; }
 std::wstring Audio::Device() const { return L""; }

@@ -276,6 +276,7 @@ Player::~Player()
 bool Player::Open(HWND window, bool silent)
 {
     window_ = window;
+    Audio::SetLoudnessCache(dir_ + L"\\loudness.tsv");
     bool ok = audio_.Open(window, kAudioMessage, settings.device, silent);
     ApplySettings();
     return ok;
@@ -662,6 +663,40 @@ void Player::SetCrossfade(bool on)
     ApplySettings();
 }
 
+std::wstring Player::LevelNote() const
+{
+    double db = 0;
+    bool measuring = false;
+    if (!audio_.LevelDb(db, measuring))
+        return {};
+    if (measuring)
+        return L"ReplayGain: measuring";
+    wchar_t text[48];
+    swprintf_s(text, L"ReplayGain %+.1f dB", db);
+    return text;
+}
+
+void Player::SetLibraryPaths(std::vector<std::wstring> paths)
+{
+    if (paths == libraryPaths_)
+        return;
+    libraryPaths_ = std::move(paths);
+    scanned_ = false;
+    UpdateScan();
+}
+
+// The library is measured ahead of time only while "Normalize volume" is on
+void Player::UpdateScan()
+{
+    if (settings.levelling && !scanned_) {
+        scanned_ = true;
+        audio_.ScanLibrary(libraryPaths_);
+    } else if (!settings.levelling && scanned_) {
+        scanned_ = false;
+        audio_.ScanLibrary({});
+    }
+}
+
 void Player::SetEqualizer(bool on)
 {
     settings.equalizer = on;
@@ -674,8 +709,12 @@ void Player::ApplySettings()
     audio_.SetCrossfade(settings.crossfade ? settings.crossfadeSeconds : 0.0);
     audio_.SetLevelling(settings.levelling);
     audio_.SetEqualizer(settings.equalizer, settings.bands);
+    audio_.SetEqualizerShape(settings.eqHz, settings.eqQ, settings.eqType);
+    audio_.SetPreamp(settings.preamp, settings.autoPreamp);
+    audio_.SetDither(settings.dither);
     audio_.SetSpectrumDelay(80 + settings.visualizerSync);
     audio_.SetExclusive(settings.exclusive);
+    UpdateScan();
 }
 
 std::wstring Player::OutputDevice() const
@@ -744,9 +783,19 @@ void Player::Save()
     out << "volume\t" << settings.volume << "\nshuffle\t" << settings.shuffle << "\nrepeat\t" << settings.repeat
         << "\ncrossfade\t" << settings.crossfade << "\ncrossfade_seconds\t" << settings.crossfadeSeconds << "\nlevelling\t"
         << settings.levelling << "\nvisualizer_sync\t" << settings.visualizerSync << "\nequalizer\t"
-        << settings.equalizer << "\nexclusive\t" << settings.exclusive << "\nbands\t";
+        << settings.equalizer << "\npreamp\t" << settings.preamp << "\nauto_preamp\t" << settings.autoPreamp << "\ndither\t" << settings.dither << "\neq_count\t" << settings.eqCount
+        << "\nexclusive\t" << settings.exclusive << "\nbands\t";
     for (float gain : settings.bands)
         out << gain << ' ';
+    out << "\neq_hz\t";
+    for (float hz : settings.eqHz)
+        out << hz << ' ';
+    out << "\neq_q\t";
+    for (float q : settings.eqQ)
+        out << q << ' ';
+    out << "\neq_type\t";
+    for (int type : settings.eqType)
+        out << type << ' ';
     out << "\ndevice\t" << Utf8(settings.device) << "\nwindow\t" << Utf8(window_place) << "\n";
     if (current_ && current_->owner) {
         Playlist* list = current_->owner;
@@ -788,9 +837,31 @@ void Player::Load()
             settings.visualizerSync = (int)std::max(-60.0, std::min(120.0, std::round(number)));
         else if (name == "equalizer")
             settings.equalizer = number != 0;
+        else if (name == "preamp")
+            settings.preamp = (float)std::max(-12.0, std::min(12.0, number));
+        else if (name == "eq_count")
+            settings.eqCount = (int)std::max(10.0, std::min(20.0, std::round(number)));
+        else if (name == "dither")
+            settings.dither = number != 0;
+        else if (name == "auto_preamp")
+            settings.autoPreamp = number != 0;
         else if (name == "exclusive")
             settings.exclusive = number != 0;
-        else if (name == "bands") {
+        else if (name == "eq_hz" || name == "eq_q") {
+            std::istringstream values(value);
+            values.imbue(std::locale::classic());
+            const bool hz = name == "eq_hz";
+            float read = 0;
+            for (float& out : hz ? settings.eqHz : settings.eqQ)
+                if (values >> read)
+                    out = std::max(hz ? 20.0f : 0.2f, std::min(hz ? 20000.0f : 10.0f, read));
+        } else if (name == "eq_type") {
+            std::istringstream values(value);
+            int read = 0;
+            for (int& out : settings.eqType)
+                if (values >> read)
+                    out = std::max(0, std::min(2, read));
+        } else if (name == "bands") {
             std::istringstream gains(value);
             for (float& gain : settings.bands) {
                 if (gains >> gain)

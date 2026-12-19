@@ -1,15 +1,15 @@
 --- a/plugin/ui_view.h
 +++ b/plugin/ui_view.h
-@@ -2,7 +2,7 @@
- #ifndef NOMINMAX
+@@ -3,7 +3,7 @@
  #define NOMINMAX
  #endif
+ #include "../app/audio_band.h"
 -#include <windows.h>
 +#include "win_process.h"
  
  #include <cmath>
  #include <memory>
-@@ -14,6 +14,8 @@
+@@ -15,6 +15,8 @@
  #include <utility>
  #include <vector>
  
@@ -18,7 +18,7 @@
  struct TrackItem {
      std::wstring path, title, artist, genre, art;
      int bpm = 0;
-@@ -598,6 +600,20 @@
+@@ -615,6 +617,20 @@
      const RECT& scrobble_login_rect() const { return scrobble_login_rect_; }
      const RECT& scrobble_toggle_rect() const { return scrobble_toggle_rect_; }
      const RECT& scrobble_note_rect() const { return scrobble_note_rect_; }
@@ -39,7 +39,7 @@
      bool search_focused() const { return search_focused_; }  // typing goes to the search box only after a click on it
      // Adds the song under the mouse to the queue, or else the selected one
      bool QueueSong(Action* action);
-@@ -737,9 +753,7 @@
+@@ -762,9 +778,7 @@
      // Takes the sound heard now; the bars jump up with it and sink back. True while they move.
      // seconds is the time since the last call, so the bars sink at the same speed however often they are updated.
      bool SetSpectrum(const Spectrum& levels, double seconds = 1.0 / 30);
@@ -50,7 +50,7 @@
      uint32_t* PictureBuffer(int& width, int& height);
      // Draws Midnight's own picture there: a tunnel of rings that turns, changes colour and kicks on the song's beat.
      void DrawTunnel();
-@@ -1301,7 +1315,7 @@
+@@ -1346,7 +1360,7 @@
      std::vector<RECT> track_row_rects_;
      std::vector<RECT> track_heart_rects_;
      std::vector<RECT> queued_mark_rects_;

@@ -34,15 +34,15 @@
  struct Host : midnight::AppHost {
      std::function<void(midnight::PlayerEvent, int)> eventHandler;
  
-@@ -78,7 +71,6 @@
-         s.levelling = g_player->settings.levelling;
-         s.visualizerSync = g_player->settings.visualizerSync;
-         s.bands = g_player->settings.bands;
+@@ -85,7 +78,6 @@
+         s.dither = g_player->settings.dither;
+         s.eqCount = g_player->settings.eqCount;
+         s.autoPreamp = g_player->settings.autoPreamp;
 -        s.startWithWindows = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
      }
      void ApplySettings(const SettingsState& s) override
      {
-@@ -93,16 +85,6 @@
+@@ -107,16 +99,6 @@
          g_player->ApplySettings();
          if (exclusiveChanged)
              g_player->Save();
@@ -59,7 +59,7 @@
      }
      std::array<float, 32> Spectrum() override { return g_player->Spectrum(); }
      int Waveform(float* stereo, int frames) override { return g_player->Waveform(stereo, frames); }
-@@ -113,16 +95,10 @@
+@@ -127,16 +109,10 @@
          return ready;
      }
  
@@ -76,7 +76,7 @@
      }
  } g_host;
  
-@@ -215,7 +191,9 @@
+@@ -229,7 +205,9 @@
          g_player->TagsReady();
          return 0;
      case kMediaMessage:
@@ -87,7 +87,7 @@
              g_player->Next();
          else if (wParam == media_controls::kPrevious)
              g_player->Previous();
-@@ -236,11 +214,14 @@
+@@ -250,11 +228,14 @@
          GetWindowPlacement(hwnd, &place);
          const RECT& r = place.rcNormalPosition;
          wchar_t text[80];
@@ -103,7 +103,7 @@
          PostQuitMessage(0);
          return 0;
      }
-@@ -250,72 +231,4 @@
+@@ -264,72 +245,4 @@
  
  }  // namespace
  

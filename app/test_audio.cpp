@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "audio.h"
+#include "loudness.h"
 #include "bass.h"
 #include "basswasapi.h"
 
@@ -582,9 +583,37 @@ static void TestExclusive(MessageWindow& win, const std::wstring& song, const st
     CHECK(audio.Spectrum()[0] > 0 && stub.fftReads == 3);  // one read for each of the three analysis windows
     audio.SetVolume(0.25f);
     stub.Pull(8192);
-    CHECK(std::abs(stub.samples[16000]) <= 0.125f);
+    CHECK(std::abs(stub.samples[16000]) <= 0.125f + 2.0f / 32768);
+    {
+        // Turned down on a 16-bit device: dithered, so the two equal channels now differ by a step or so
+        float apart = 0;
+        for (size_t i = 8000; i + 1 < 16000; i += 2)
+            apart = std::max(apart, std::fabs(stub.samples[i] - stub.samples[i + 1]));
+        CHECK(apart > 0 && apart < 3.0f / 32768);
+    }
     CHECK(audio.SetPosition(0.2) && audio.ExclusiveActive());
     CHECK(std::abs(audio.Position() - 0.2) < 0.001);
+    {
+        // A spoken line is mixed over the exclusive output at its own level, not at the music's (0.25) level
+        const std::wstring voice = song.substr(0, song.rfind(L'\\')) + L"\\voice_mono_24k.wav";
+        CHECK(WriteSineWav(voice, 24000, 1, 0.25, 1000.0, 0.4));
+        CHECK(!audio.PlayVoice(voice + L".missing") && !audio.VoicePlaying());
+        CHECK(audio.PlayVoice(voice) && audio.VoicePlaying());
+        stub.Pull(4096);
+        float peak = 0;
+        for (int i = 0; i < 4096 * 2; ++i)
+            peak = std::max(peak, std::abs(stub.samples[i]));
+        CHECK(peak > 0.3f && audio.VoicePosition() > 0.05);
+        stub.Pull(16384);
+        CHECK(!audio.VoicePlaying());
+        CHECK(audio.PlayVoice(voice));
+        audio.StopVoice();
+        CHECK(!audio.VoicePlaying());
+        audio.Pause();
+        CHECK(!audio.PlayVoice(voice));  // paused: the device is not ours, so play it another way
+        audio.Resume();
+        CHECK(audio.SetPosition(0.2));  // back where the checks below expect it
+    }
     audio.Pause();
     CHECK(audio.Paused() && !audio.Playing() && !stub.open);
     audio.Resume();
@@ -771,6 +800,77 @@ static void TestExclusiveCachedSeek(MessageWindow& win, const std::wstring& song
     wasapiStub = nullptr;
 }
 
+static void TestLoudnessTags(const std::wstring& dir)
+{
+    using namespace loudness;
+    Tags t;
+    ReadList(t, "REPLAYGAIN_TRACK_GAIN=-6.50 dB\0REPLAYGAIN_TRACK_PEAK=0.988\0REPLAYGAIN_ALBUM_GAIN=-5.00 dB\0");
+    CHECK(t.hasTrack && t.Gain() == -6.5 && t.Peak() == 0.988);
+    Tags album;
+    ReadList(album, "replaygain_album_gain=+2.25 dB\0replaygain_album_peak=0.5\0");
+    CHECK(!album.hasTrack && album.Any() && album.Gain() == 2.25 && album.Peak() == 0.5);
+    Tags opus;
+    ReadList(opus, "R128_TRACK_GAIN=-1280\0");
+    CHECK(opus.hasTrack && opus.Gain() == 0.0);
+    Tags junk;
+    ReadList(junk, "REPLAYGAIN_TRACK_GAIN=loud\0REPLAYGAIN_TRACK_GAIN=999 dB\0TITLE=x\0");
+    ReadList(junk, nullptr);
+    CHECK(!junk.Any());
+
+    // An MP3's TXXX frame, then the same tag cut short
+    const char text[] = "\0replaygain_track_gain\0-3.00 dB";
+    std::vector<uint8_t> id3 = {'I', 'D', '3', 3, 0, 0, 0, 0, 0, uint8_t(10 + sizeof text - 1),
+                                'T', 'X', 'X', 'X', 0, 0, 0, uint8_t(sizeof text - 1), 0, 0};
+    id3.insert(id3.end(), text, text + sizeof text - 1);
+    Tags mp3;
+    ReadId3v2(mp3, id3.data());
+    CHECK(mp3.hasTrack && mp3.Gain() == -3.0);
+    id3[17] = 120;  // a frame longer than the tag
+    Tags broken;
+    ReadId3v2(broken, id3.data());
+    ReadId3v2(broken, nullptr);
+    CHECK(!broken.Any());
+
+    // Measured values survive a restart, and a changed song is measured again
+    const std::wstring song = dir + L"\\cached \u6771.wav", file = dir + L"\\loudness.tsv";
+    CHECK(WriteBytes(song, {'a', 'b', 'c'}));
+    double lufs = 0, peak = 0;
+    Cache first;
+    first.Open(file);
+    CHECK(!first.Find(song, lufs, peak));
+    first.Add(song, -9.25, 0.75);
+    Cache again;
+    again.Open(file);
+    CHECK(again.Find(song, lufs, peak) && lufs == -9.25 && peak == 0.75);
+    CHECK(WriteBytes(song, {'a', 'b', 'c', 'd'}));
+    CHECK(!again.Find(song, lufs, peak));
+    CHECK(!again.Find(dir + L"\\missing.wav", lufs, peak));
+}
+
+// Every readable song ends up in the cache; unreadable ones are passed over, and stopping does not hang
+static void TestLibraryScan(MessageWindow& win, const std::wstring& dir)
+{
+    const std::wstring a = dir + L"\\scan a.wav", b = dir + L"\\scan b.wav", bad = dir + L"\\scan bad.wav";
+    CHECK(WriteBurstWav(a) && WriteBurstWav(b, 500.0) && WriteBytes(bad, {'n', 'o'}));
+    Audio::SetLoudnessCache(dir + L"\\scan.tsv");
+    Audio audio;
+    CHECK(audio.Open(win.hwnd, kAudioMsg, L"", true));
+    audio.ScanLibrary({a, bad, dir + L"\\missing.wav", b});
+    for (int i = 0; i < 500 && audio.Scanning(); ++i)
+        Sleep(10);
+    CHECK(!audio.Scanning());
+    loudness::Cache cache;
+    cache.Open(dir + L"\\scan.tsv");
+    double lufs = 0, peak = 0;
+    CHECK(cache.Find(a, lufs, peak) && cache.Find(b, lufs, peak) && peak > 0);
+    CHECK(!cache.Find(bad, lufs, peak));
+    audio.ScanLibrary({a, b});
+    audio.ScanLibrary({});
+    CHECK(!audio.Scanning());
+    audio.ScanLibrary({a, b});  // closing mid-scan
+    audio.Close();
+}
+
 int wmain()
 {
     TempDir tmp;
@@ -829,6 +929,8 @@ int wmain()
     CHECK(WriteBytes(corruptFile, {'N', 'O', 'T', '_', 'A', 'U', 'D', 'I', 'O', 0, 1, 2, 3, 4}));
     TestExclusive(win, wavA, wav48);
     TestExclusiveRates();
+    TestLoudnessTags(tmp.path);
+    TestLibraryScan(win, tmp.path);
     TestExclusiveResampling(win, wavA, wav48);
     TestExclusiveCachedSeek(win, wavA, wav48);
 
@@ -1227,6 +1329,29 @@ int wmain()
             audio.Stop();
             double rmsFlat1k = RmsOfTail(flatSamples, flatSamples.size() / 4);
             CHECK(rmsFlat1k > 0.45 && rmsFlat1k < 0.65);
+
+            // A -6 dB preamp halves it
+            audio.SetEqualizer(true, flat);
+            audio.SetPreamp(-6.0f, false);
+            cap.Clear(true);
+            CHECK(audio.Play(wav1k));
+            win.Pump(350);
+            auto preampSamples = cap.Snapshot();
+            audio.Stop();
+            const double ratio = RmsOfTail(preampSamples, preampSamples.size() / 4) / rmsFlat1k;
+            CHECK(ratio > 0.45 && ratio < 0.56);
+            // +12 dB without Auto-Preamp would go far past full scale: the limiter holds it there
+            audio.SetPreamp(12.0f, false);
+            cap.Clear(true);
+            CHECK(audio.Play(wav1k));
+            win.Pump(350);
+            auto loud = cap.Snapshot();
+            audio.Stop();
+            float top = 0;
+            for (float sample : loud)
+                top = std::max(top, std::fabs(sample));
+            CHECK(top > 0.9f && top <= 1.01f);  // the capture device resamples after the limiter, which adds a hair
+            audio.SetPreamp(0.0f, true);
 
             // +12 dB at 1 kHz (band 5): headroom -12 dB -> peak <= 0.85, 1 kHz stays near rmsFlat1k
             std::array<float, Audio::kBands> boost1k{};

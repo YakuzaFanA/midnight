@@ -217,7 +217,7 @@ void Painter::VisualizerPage()
         v.setting_sync_rect_ = bar;
         Slider(F(bar), (float)((ms + 60) / 180.0), true);
         Action drag;
-        drag.track = 11;
+        drag.track = View::kDragSync;
         AddHit(bar, true, View::Nav::DragSetting, drag, true);
     }
     y = v.main_.top;  // the page fills the panel and never scrolls

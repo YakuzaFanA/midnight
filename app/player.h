@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "audio.h"
+#include "audio_band.h"
 #include "host_api.h"
 #include "ui_view.h"
 
@@ -81,6 +82,13 @@ struct PlayerSettings {
     bool levelling = true;
     int visualizerSync = 0;  // ms the bars are moved from the measured match with the sound: -60 earlier .. +120 later
     std::array<float, Audio::kBands> bands{};
+    std::array<float, Audio::kBands> eqHz = midnight_audio::DefaultHz();
+    std::array<float, Audio::kBands> eqQ = midnight_audio::DefaultQ();
+    int eqCount = 10;  // points in use
+    std::array<int, Audio::kBands> eqType{};
+    float preamp = 0;
+    bool autoPreamp = true;
+    bool dither = true;
     std::wstring device;  // "" is the Windows default
 };
 
@@ -104,6 +112,10 @@ public:
     int Waveform(float* stereo, int frames) const { return audio_.Waveform(stereo, frames); }
     bool ExclusiveAvailable() const { return audio_.ExclusiveAvailable(); }
     bool ExclusiveActive() const { return audio_.ExclusiveActive(); }
+    bool PlayVoice(const std::wstring& path) override { return audio_.PlayVoice(path); }
+    void StopVoice() override { audio_.StopVoice(); }
+    bool VoicePlaying() const override { return audio_.VoicePlaying(); }
+    double VoicePosition() const override { return audio_.VoicePosition(); }
     void ApplySettings();  // after changing `settings` directly
     void Save();
 
@@ -135,6 +147,8 @@ public:
     void SetCrossfade(bool on) override;
     bool Equalizer() const override { return settings.equalizer; }
     void SetEqualizer(bool on) override;
+    std::wstring LevelNote() const override;
+    void SetLibraryPaths(std::vector<std::wstring> paths) override;
     bool CurrentTrackInfo(TrackItem& out) override;
     midnight::PlaylistItemPtr CurrentItem() const override { return current_; }
 
@@ -162,6 +176,9 @@ private:
     void ReadPendingTags(HWND window);
 
     Audio audio_;
+    std::vector<std::wstring> libraryPaths_;
+    bool scanned_ = false;  // a scan was started for this list
+    void UpdateScan();
     HWND window_ = nullptr;
     std::wstring dir_;
     std::vector<std::unique_ptr<Playlist>> playlists_;

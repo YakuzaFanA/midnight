@@ -165,7 +165,10 @@ def album_cover(data_dir, track, look=lookup, now=None):
 
 def _web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None, cache=None):
     if track.get('album'):
-        return _album_cover(data_dir, track, look, now, cache=cache)
+        link = _album_cover(data_dir, track, look, now, cache=cache)
+        if link:
+            return link
+    # no album in the tags, or one that finds nothing (a compilation): the song itself
     artist, title = (track.get('artist') or '').split(';')[0].strip(), track.get('title') or ''
     if not artist or not title:
         return ''
@@ -184,7 +187,7 @@ def _web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None, ca
 
 
 def web_cover(data_dir, track, look=lookup, look_song=itunes_song, now=None, cache=None):
-    """A web cover for a song without one of its own: its album's, else (no album in the tags) the release the song
+    """A web cover for a song without one of its own: its album's, else (no album in the tags, or nothing found for it) the release the song
     is on, found by artist and title. Looked up once per album or song (covers.json). '' when there is none."""
     try:
         return _web_cover(data_dir, track, look, look_song, now, cache=cache)

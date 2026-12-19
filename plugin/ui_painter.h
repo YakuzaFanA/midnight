@@ -139,6 +139,7 @@ struct Painter {
     RECT ScrobbleBox(const wchar_t* hint, const std::wstring& text, bool secret, bool focused, float panelW, View::Nav nav);
     void ScrobbleSection(float panelW);
     void SettingsPage();
+    void ColorCard(float panelW);
 
     void VisualizerPage();
 

@@ -584,6 +584,13 @@ void Audio::SetVolume(float level)
 }
 void Audio::SetCrossfade(double) {}
 void Audio::SetLevelling(bool) {}
+void Audio::SetPreamp(float, bool) {}
+void Audio::SetDither(bool) {}
+void Audio::SetEqualizerShape(const std::array<float, kBands>&, const std::array<float, kBands>&, const std::array<int, kBands>&) {}
+bool Audio::LevelDb(double&, bool&) const { return false; }
+void Audio::ScanLibrary(std::vector<std::wstring>) {}
+bool Audio::Scanning() const { return false; }
+void Audio::SetLoudnessCache(const std::wstring&) {}
 void Audio::SetEqualizer(bool, const std::array<float, kBands>&) {}
 void Audio::SetSpectrumDelay(int ms) { impl_->delay = std::clamp(ms, -100, 500); }
 int Audio::Waveform(float* stereo, int frames) const { return impl_->Samples(stereo, frames, 0); }

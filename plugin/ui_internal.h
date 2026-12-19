@@ -47,7 +47,7 @@ inline constexpr Rgb kHarbor{0x3E, 0x7C, 0x86};
 
 struct EqualizerPresetGains {
     const wchar_t* name;
-    std::array<float, 10> bands;
+    std::array<float, 20> bands;
 };
 inline constexpr EqualizerPresetGains kEqualizerPresets[] = {
     {L"Flat", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},        {L"Bass", {6, 5, 4, 2, 0, 0, 0, 0, 0, 0}},

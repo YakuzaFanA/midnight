@@ -18,7 +18,7 @@ enum class AudioEvent {
 
 class Audio {
 public:
-    static constexpr int kBands = 10;  // 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz
+    static constexpr int kBands = 20;  // equalizer points: 31 Hz to 16 kHz in octaves, then ten spare ones
     static constexpr int kSpectrum = 32;
 
     Audio();
@@ -44,10 +44,32 @@ public:
     double Duration() const;  // seconds
     bool SetPosition(double seconds);
 
+    // A spoken line mixed over the music on the exclusive output, which no other program can share.
+    // False when it cannot be done (not exclusive, nothing playing, unreadable file): play it some other way then.
+    bool PlayVoice(const std::wstring& path);
+    void StopVoice();
+    bool VoicePlaying() const;
+    double VoicePosition() const;  // seconds into the line, 0 when none
+
     void SetVolume(float level);         // 0..1
     void SetCrossfade(double seconds);   // 0 is off
     void SetLevelling(bool on);          // plays every song about equally loud
+    // Where measured songs are remembered. Without it every untagged song is measured each time.
+    static void SetLoudnessCache(const std::wstring& file);
+    // Measures these songs in the background, skipping tagged and remembered ones. An empty list stops it.
+    void ScanLibrary(std::vector<std::wstring> paths);
+    bool Scanning() const;
+    // The volume change the current song plays with, in dB; `measuring` while that is not known yet.
+    // False when nothing is levelled: off, exclusive output, or no song.
+    bool LevelDb(double& db, bool& measuring) const;
     void SetEqualizer(bool on, const std::array<float, kBands>& gains);  // dB, -15..15
+    // Where each point sits (20..20000 Hz), how wide it is (Q 0.2..10) and its kind: 0 peak, 1 low
+    // shelf, 2 high shelf. Until this is called they are the ten octave bands above.
+    void SetEqualizerShape(const std::array<float, kBands>& hz, const std::array<float, kBands>& q,
+                           const std::array<int, kBands>& types);
+    void SetDither(bool on);  // on by default; only changed sound on a 16 or 24-bit exclusive device is dithered
+    // Volume ahead of the equalizer, -12..12 dB. `automatic` also turns down by the loudest boost, so nothing clips.
+    void SetPreamp(float db, bool automatic);
 
     // The bars show what was heard this many ms ago (default 80). More if they look early, less if they look late.
     void SetSpectrumDelay(int ms);

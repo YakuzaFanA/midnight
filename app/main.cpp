@@ -78,6 +78,13 @@ struct Host : midnight::AppHost {
         s.levelling = g_player->settings.levelling;
         s.visualizerSync = g_player->settings.visualizerSync;
         s.bands = g_player->settings.bands;
+        s.preamp = g_player->settings.preamp;
+        s.eqHz = g_player->settings.eqHz;
+        s.eqQ = g_player->settings.eqQ;
+        s.eqType = g_player->settings.eqType;
+        s.dither = g_player->settings.dither;
+        s.eqCount = g_player->settings.eqCount;
+        s.autoPreamp = g_player->settings.autoPreamp;
         s.startWithWindows = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
     }
     void ApplySettings(const SettingsState& s) override
@@ -87,6 +94,13 @@ struct Host : midnight::AppHost {
         p.levelling = s.levelling;
         p.visualizerSync = s.visualizerSync;
         p.bands = s.bands;
+        p.preamp = s.preamp;
+        p.eqHz = s.eqHz;
+        p.eqQ = s.eqQ;
+        p.eqType = s.eqType;
+        p.dither = s.dither;
+        p.eqCount = s.eqCount;
+        p.autoPreamp = s.autoPreamp;
         p.equalizer = s.equalizer;
         const bool exclusiveChanged = s.exclusive != p.exclusive;
         p.exclusive = s.exclusive;

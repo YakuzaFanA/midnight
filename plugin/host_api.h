@@ -95,12 +95,21 @@ public:
     virtual bool SetPosition(double seconds) = 0;
     virtual float Volume() const = 0;
     virtual void SetVolume(float level) = 0;
+    // A spoken line mixed into the player's own output (needed in exclusive mode). False: play it another way.
+    virtual bool PlayVoice(const std::wstring&) { return false; }
+    virtual void StopVoice() {}
+    virtual bool VoicePlaying() const { return false; }
+    virtual double VoicePosition() const { return 0; }
     virtual bool Shuffle() const = 0;
     virtual void SetShuffle(bool on) = 0;
     virtual bool Repeat() const = 0;
     virtual void SetRepeat(bool on) = 0;
     virtual bool Crossfade() const = 0;
     virtual void SetCrossfade(bool on) = 0;
+    // What "Normalize volume" is doing to the current song, for under the seek bar; empty when it does nothing
+    virtual std::wstring LevelNote() const { return {}; }
+    // Every song in the library, so their loudness can be measured ahead of time
+    virtual void SetLibraryPaths(std::vector<std::wstring>) {}
     virtual bool Equalizer() const = 0;
     virtual void SetEqualizer(bool on) = 0;
     virtual bool CurrentTrackInfo(TrackItem& out) = 0;

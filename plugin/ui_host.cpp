@@ -140,13 +140,19 @@ class WavPlayer {
 public:
     ~WavPlayer() { Stop(); }
 
-    bool Start(const std::wstring& path)
+    // mix: the player to mix the line into, tried first (it works when exclusive mode holds the speakers)
+    bool Start(const std::wstring& path, midnight::PlayerHost* mix = nullptr)
     {
         Stop();
         std::string bytes = ReadFileBytes(path);
         if (!ParseWavBytes(bytes, wav_) || wav_.pcm.size() > 64 * 1024 * 1024) {
             wav_ = {};
             return false;
+        }
+        if (mix && mix->PlayVoice(path)) {
+            mix_ = mix;
+            startTick_ = GetTickCount64();
+            return true;
         }
         WAVEFORMATEX wfx{};
         wfx.wFormatTag = WAVE_FORMAT_PCM;
@@ -178,6 +184,8 @@ public:
 
     bool IsDone() const
     {
+        if (mix_)
+            return !mix_->VoicePlaying();
         if (!out_)
             return true;
         if (hdr_.dwFlags & WHDR_DONE)
@@ -188,6 +196,8 @@ public:
 
     double CurrentLevel(double fallbackClock) const
     {
+        if (mix_)
+            return DjWavLevel(wav_, (size_t)(mix_->VoicePosition() * wav_.avgBytesPerSec));
         if (!out_)
             return DjSynthesizeLevel(fallbackClock);
         MMTIME mm{};
@@ -199,6 +209,10 @@ public:
 
     void Stop()
     {
+        if (mix_) {
+            mix_->StopVoice();
+            mix_ = nullptr;
+        }
         if (out_) {
             waveOutReset(out_);
             if (prepared_)
@@ -212,6 +226,7 @@ public:
     }
 
 private:
+    midnight::PlayerHost* mix_ = nullptr;
     HWAVEOUT out_ = nullptr;
     WAVEHDR hdr_{};
     bool prepared_ = false;
@@ -795,6 +810,13 @@ void HomeWindow::Reload()
     view_.SetArtistMerges(LoadArtistMerges(dir_ + L"\\artist_merge.tsv"));
     view_.SetLibrary(std::move(library));
     RefreshImportedTags();
+    if (player_) {
+        std::set<std::wstring> paths;  // a song is in several lists
+        for (const PlaylistItem& list : view_.library.lists)
+            for (const TrackItem& track : list.tracks)
+                paths.insert(track.path);
+        player_->SetLibraryPaths({paths.begin(), paths.end()});
+    }
     std::vector<std::wstring> likes;
     if (LoadLikesFile(dir_ + L"\\likes.txt", likes) || !FileExists(dir_ + L"\\likes.txt")) {
         likesRead_ = true;
@@ -1477,6 +1499,7 @@ void HomeWindow::SyncPlayer()
         double pos = player_->Position();
         if (std::isfinite(pos) && pos >= 0.0)
             np.position = pos;
+        np.levelNote = player_->LevelNote();
     }
 
     SettingsState st = view_.settings();
@@ -1767,6 +1790,12 @@ void HomeWindow::Perform(const Action& action)
                 Log("SaveMusicDirsFile", HRESULT_FROM_WIN32(GetLastError()));
             StartEngineSync();
         }
+        Repaint();
+        return;
+    }
+    if (action.type == Action::ChangeTheme) {
+        if (!dir_.empty())
+            AtomicWriteBytes(dir_ + L"\\theme.json", ThemeJson(view_.theme));
         Repaint();
         return;
     }
@@ -3021,7 +3050,7 @@ void HomeWindow::TriggerDjLine(const DjLine& line)
     DjBreakMachine::Effects ef = breakMachine_.BeginBreak(hasWav);
     ApplyEffects(ef);
     if (ef.startWav) {
-        bool wavOk = wav_ && wav_->Start(line.audio);
+        bool wavOk = wav_ && wav_->Start(line.audio, player_);
         DjBreakMachine::Effects ef2 = breakMachine_.OnWavResult(wavOk);
         ApplyEffects(ef2);
         if (wavOk) {

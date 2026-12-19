@@ -910,6 +910,18 @@ int main(int argc, char** argv)
     CHECK(custom.accent.r == 0xe8 && custom.accent.g == 0xa2 && custom.accent.b == 0x3a);
     CHECK(custom.bg.r == Theme().bg.r);
     CHECK(custom.radius == 18);
+    {
+        // A picked colour survives being saved and read back, and text stays readable on any background
+        Theme picked;
+        const double red[3] = {0, 1, 1}, paper[3] = {40, 0.1, 0.95};
+        PickThemeColor(picked, 0, red);
+        PickThemeColor(picked, 1, paper);
+        CHECK(picked.accent.r == 255 && picked.accent.g == 0 && picked.accent.b == 0);
+        CHECK(picked.text.r < 60 && picked.bg.r > 230);
+        Theme back;
+        ApplyThemeJson(ThemeJson(picked), back);
+        CHECK(back.accent.r == 255 && back.bg.r == picked.bg.r && back.surface2.g == picked.surface2.g);
+    }
 
     // home
     Render(view, folder + L"\\home.png");
@@ -3869,10 +3881,98 @@ int main(int argc, char** argv)
         CHECK(a.type == Action::ChangeSound && sv.settings().crossfadeSeconds == 1.0);
         sv.MouseUp(fade.left, fade.top, &a);
         CHECK(!sv.dragging());
+        auto openTab = [&](int tab) {
+            sv.Wheel(4000);
+            Render(sv, folder + L"\\settings_tab.png", W, 1100);
+            const RECT r = sv.setting_tab_rect(tab);
+            sv.Click((r.left + r.right) / 2, (r.top + r.bottom) / 2, &a);
+            Render(sv, folder + (tab ? L"\\settings_dsp.png" : L"\\settings_general.png"), W, 1100);
+        };
+        openTab(1);
         RECT band = sv.setting_band_rect(9);
-        CHECK(sv.Click((band.left + band.right) / 2, band.top, &a) && a.type == Action::ChangeSound);
-        sv.MouseUp((band.left + band.right) / 2, band.top, &a);
+        {
+            const int bx = (band.left + band.right) / 2, top = sv.setting_eq_graph_rect().top;
+            sv.Click(bx, (band.top + band.bottom) / 2, &a);
+            sv.MouseMove(bx, top, &a);
+            CHECK(a.type == Action::ChangeSound);
+            sv.MouseUp(bx, top, &a);
+        }
         CHECK(sv.settings().bands[9] == 12.0f && sv.settings().bands[0] == 6.0f);
+        CHECK(sv.settings().eqHz[9] == 16000.0f);  // a straight drag leaves the frequency alone
+        {
+            // Dragged sideways, the point moves along the curve; its width and shape follow the controls
+            const RECT graph = sv.setting_eq_graph_rect();
+            Render(sv, folder + L"\\settings_dsp_top.png", W, 1100);
+            band = sv.setting_band_rect(9);
+            sv.Click((band.left + band.right) / 2, (band.top + band.bottom) / 2, &a);
+            sv.MouseMove((graph.left + graph.right) / 2, graph.top, &a);
+            sv.MouseUp((graph.left + graph.right) / 2, graph.top, &a);
+            CHECK(sv.settings().eqHz[9] > 550.0f && sv.settings().eqHz[9] < 720.0f);
+            Render(sv, folder + L"\\settings_dsp_moved.png", W, 1100);
+            const RECT wide = sv.setting_width_rect();
+            sv.Click(wide.right - 1, (wide.top + wide.bottom) / 2, &a);
+            sv.MouseUp(wide.right - 1, (wide.top + wide.bottom) / 2, &a);
+            CHECK(sv.settings().eqQ[9] > 9.5f && sv.settings().eqQ[9] <= 10.0f);
+            const RECT dither = sv.setting_dither_rect();
+            CHECK(sv.settings().dither);
+            sv.Click((dither.left + dither.right) / 2, (dither.top + dither.bottom) / 2, &a);
+            SettingsState flipped = sv.settings();
+            flipped.dither = true;
+            flipped.eqHz = SettingsState{}.eqHz;
+            flipped.eqQ = SettingsState{}.eqQ;
+            CHECK(sv.SetSettings(flipped));
+            Render(sv, folder + L"\\settings_dsp.png", W, 1100);
+            // A click on empty graph adds a point under the pointer; it can be taken away again
+            CHECK(IsRectEmpty(&sv.setting_remove_rect()));
+            const int ax = graph.left + (graph.right - graph.left) * 3 / 4, ay = graph.top + (graph.bottom - graph.top) / 4;
+            CHECK(sv.Click(ax, ay, &a) && a.type == Action::ChangeSound);
+            sv.MouseUp(ax, ay, &a);
+            CHECK(sv.settings().eqCount == 11 && sv.settings().bands[10] > 3.0f);
+            Render(sv, folder + L"\\settings_dsp_added.png", W, 1100);
+            const RECT dot = sv.setting_band_rect(10);
+            CHECK(std::abs((dot.top + dot.bottom) / 2 - ay) <= 8);  // on the line, where the click was
+            {
+                // Let go, then grab the new dot again: it follows the pointer down and up
+                const int dx = (dot.left + dot.right) / 2, dy = (dot.top + dot.bottom) / 2;
+                const int low = graph.top + (graph.bottom - graph.top) * 3 / 4, high = graph.top + 2;
+                CHECK(sv.Click(dx, dy, &a) && sv.dragging());
+                sv.MouseMove(dx, low, &a);
+                const float lower = sv.settings().bands[10];
+                Render(sv, folder + L"\\settings_dsp_dragged.png", W, 1100);
+                sv.MouseMove(dx, high, &a);
+                const float higher = sv.settings().bands[10];
+                sv.MouseUp(dx, high, &a);
+                CHECK(lower < -3.0f && higher > 8.0f);
+                Render(sv, folder + L"\\settings_dsp_added.png", W, 1100);
+            }
+            const RECT gone = sv.setting_remove_rect();
+            CHECK(sv.Click((gone.left + gone.right) / 2, (gone.top + gone.bottom) / 2, &a) && a.type == Action::ChangeSound);
+            CHECK(sv.settings().eqCount == 10 && sv.settings().bands[10] == 0.0f);
+            Render(sv, folder + L"\\settings_dsp.png", W, 1100);
+            band = sv.setting_band_rect(9);
+        }
+        openTab(0);
+        {
+            sv.Wheel(-20000);  // the colours are at the bottom of the page
+            Render(sv, folder + L"\\settings_colors.png", W, 1500);
+            const Theme before = sv.theme;
+            const RECT wheel = sv.setting_color_rect(0);
+            const int cx = (wheel.left + wheel.right) / 2, cy = (wheel.top + wheel.bottom) / 2;
+            const int left = cx - (wheel.right - wheel.left) * 2 / 5;
+            CHECK(sv.Click(left, cy, &a) && a.type == Action::ChangeTheme);
+            sv.MouseUp(left, cy, &a);
+            CHECK(sv.theme.accent.g > before.accent.g && sv.theme.accent.r < before.accent.r);  // left of the wheel is teal
+            CHECK(sv.Click(cx, cy, &a));
+            sv.MouseUp(cx, cy, &a);
+            CHECK(sv.theme.accent.r == sv.theme.accent.g && sv.theme.accent.g == sv.theme.accent.b);  // middle: no colour
+            CHECK(sv.Click(left, cy, &a));
+            sv.MouseUp(left, cy, &a);
+            Render(sv, folder + L"\\settings_colors_picked.png", W, 1500);
+            const RECT reset = sv.setting_color_reset_rect();
+            CHECK(sv.Click((reset.left + reset.right) / 2, (reset.top + reset.bottom) / 2, &a) && a.type == Action::ChangeTheme);
+            CHECK(sv.theme.accent.r == before.accent.r);
+            sv.Wheel(20000);  // back to the top for what follows
+        }
         {
             Render(sv, folder + L"\\settings_exclusive_missing.png", W, 1100);
             const RECT row = sv.setting_exclusive_rect();
@@ -3892,12 +3992,15 @@ int main(int argc, char** argv)
             RECT cf = sv.setting_crossfade_rect();
             sv.Click((cf.left + cf.right) / 2, (cf.top + cf.bottom) / 2, &a);
             CHECK(sv.settings().crossfade);
+            openTab(1);
             sv.Click(band.left + 1, band.top + 10, &a);
             CHECK(!sv.dragging() && sv.settings().bands[9] == 12.0f);
+            openTab(0);
             CHECK(sv.Click(x, y, &a) && a.type == Action::ChangeSound && !sv.settings().exclusive);
             CHECK(sv.SetSettings(available));
         }
         sv.Wheel(-4000);
+        sv.Wheel(360);  // the colour picker is below these
         Render(sv, folder + L"\\settings_own_bottom.png");
         {
             // The visualizer's switch, in Midnight's own app

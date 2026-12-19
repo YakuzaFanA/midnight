@@ -257,7 +257,7 @@ bool View::SetNowPlaying(const NowPlaying& state)
     bool beforeHas = !before.path.empty() || !before.title.empty();
     bool afterHas = !next.path.empty() || !next.title.empty();
     if (beforeHas != afterHas || before.state != next.state || before.shuffle != next.shuffle ||
-        before.shuffleMode != next.shuffleMode || before.repeat != next.repeat)
+        before.shuffleMode != next.shuffleMode || before.repeat != next.repeat || before.levelNote != next.levelNote)
         return true;
 
     int volW = (volume_rect_.right > volume_rect_.left) ? (volume_rect_.right - volume_rect_.left) : 110;
@@ -453,11 +453,21 @@ void Painter::NowPlayingBar()
         DrawSlider((float)seekLeft, (float)(seekRight - seekLeft), (float)seekCy, frac, t.accent, seekActive, canSeek);
         if (canSeek)
             AddHit(seekRc, true, View::Nav::Seek, {Action::Seek}, false);
-        // Plain "Scrobbling" under the seek bar while plays are going to ListenBrainz; clicking it turns that off
-        if (hasTrack && v.scrobble.connected && v.scrobble.on) {
-            RECT note = Rc((float)seekLeft, (float)seekCy + 9.0f, (float)(seekRight - seekLeft), 10.0f);
+        // Under the seek bar: what volume levelling does to this song, and plain "Scrobbling" while plays are going to
+        // ListenBrainz (clicking that turns it off). With both, they sit on either side of the middle.
+        const bool scrobbling = hasTrack && v.scrobble.connected && v.scrobble.on;
+        const bool levelling = hasTrack && !v.now_.levelNote.empty();
+        const float noteW = (float)(seekRight - seekLeft), noteY = (float)seekCy + 9.0f;
+        if (levelling)
+            Text(v.now_.levelNote.c_str(), 10.0f, false, t.subtext,
+                 RectF((REAL)seekLeft, noteY, scrobbling ? noteW / 2 - 6 : noteW, 10.0f),
+                 scrobbling ? StringAlignmentFar : StringAlignmentCenter, StringAlignmentCenter);
+        if (scrobbling) {
+            RECT note = levelling ? Rc(seekLeft + noteW / 2 + 6, noteY, noteW / 2 - 6, 10.0f)
+                                  : Rc((float)seekLeft, noteY, noteW, 10.0f);
             const bool hover = Hover(note);
-            Text(L"Scrobbling", 10.0f, false, hover ? t.text : t.subtext, F(note), StringAlignmentCenter, StringAlignmentCenter);
+            Text(L"Scrobbling", 10.0f, false, hover ? t.text : t.subtext, F(note),
+                 levelling ? StringAlignmentNear : StringAlignmentCenter, StringAlignmentCenter);
             v.scrobble_note_rect_ = note;
             AddHit(note, true, View::Nav::ScrobbleSetOn, {}, false);
         }

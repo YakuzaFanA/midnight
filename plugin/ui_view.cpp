@@ -173,6 +173,66 @@ void ApplyThemeJson(const std::string& json, Theme& theme)
         theme.radius = radius;
 }
 
+std::string ThemeJson(const Theme& theme)
+{
+    const std::pair<const char*, Rgb> colors[] = {{"bg", theme.bg},           {"surface", theme.surface},
+                                                  {"surface2", theme.surface2}, {"text", theme.text},
+                                                  {"subtext", theme.subtext},   {"accent", theme.accent},
+                                                  {"accentText", theme.accentText}};
+    std::string out = "{";
+    for (const auto& color : colors) {
+        char line[48];
+        std::snprintf(line, sizeof line, "\"%s\": \"#%02X%02X%02X\", ", color.first, (int)color.second.r,
+                      (int)color.second.g, (int)color.second.b);
+        out += line;
+    }
+    return out + "\"radius\": " + std::to_string(theme.radius) + "}\n";
+}
+
+void PickThemeColor(Theme& theme, int target, const double hsv[3])
+{
+    const double h = std::fmod(std::max(0.0, hsv[0]), 360.0) / 60, s = hsv[1], v = hsv[2];
+    auto part = [&](int n) {
+        const double k = std::fmod(n + h, 6.0);
+        return (int)std::lround(255 * (v - v * s * std::max(0.0, std::min(1.0, std::min(k, 4 - k)))));
+    };
+    const Rgb picked{part(5), part(3), part(1)};
+    const bool light = 0.299 * picked.r + 0.587 * picked.g + 0.114 * picked.b > 128;
+    const Rgb white{255, 255, 255}, black{0, 0, 0};
+    auto mix = [](Rgb a, Rgb b, double f) {
+        return Rgb{(int)std::lround(a.r + (b.r - a.r) * f), (int)std::lround(a.g + (b.g - a.g) * f),
+                   (int)std::lround(a.b + (b.b - a.b) * f)};
+    };
+    if (target == 0) {
+        theme.accent = picked;
+        theme.accentText = mix(picked, light ? black : white, 0.88);
+        return;
+    }
+    const Rgb ink = light ? Rgb{22, 22, 26} : Theme{}.text;
+    theme.bg = picked;
+    theme.surface = mix(picked, ink, 0.04);
+    theme.surface2 = mix(picked, ink, 0.09);
+    theme.text = ink;
+    theme.subtext = mix(picked, ink, 0.65);
+}
+
+void View::SyncColorSliders()
+{
+    const Rgb c = color_target_ == 0 ? theme.accent : theme.bg;
+    Theme shown = theme;
+    PickThemeColor(shown, color_target_, color_hsv_);
+    const Rgb held = color_target_ == 0 ? shown.accent : shown.bg;
+    if (held.r == c.r && held.g == c.g && held.b == c.b)
+        return;
+    const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+    const double high = std::max({r, g, b}), span = high - std::min({r, g, b});
+    double hue = !span ? color_hsv_[0] : high == r ? std::fmod((g - b) / span + 6, 6.0) : high == g ? (b - r) / span + 2
+                                                                                        : (r - g) / span + 4;
+    if (span)
+        hue *= 60;
+    color_hsv_[0] = hue, color_hsv_[1] = high ? span / high : 0, color_hsv_[2] = high;
+}
+
 std::wstring FriendlyOutputName(const std::wstring& fullName)
 {
     std::wstring s = TrimWideWs(fullName);

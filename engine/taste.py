@@ -37,6 +37,7 @@ WEIGHTS = {'track': 0.6, 'artist': 0.25, 'genre': 0.15}
 EXPLORE_BONUS = 0.1            # Base tie-break bonus for unplayed tracks.
 EXPLORE_RATIO = 0.2            # Fraction of every generated list reserved for exploration.
 EXPLORE_MAX_PLAYS = 1          # Play-count ceiling for exploration candidates.
+DAILY_EXPLORE_RATIO = 0.6      # A Daily Mix gives this much of itself to songs barely played (as on Android).
 FAV_RATIO = 0.4                # Minimum share of a mood mix reserved for liked or often-played songs.
 MOOD_ARTIST_CAP = 3            # Maximum tracks from a single artist in a mood mix when enough artists exist.
 ARTIST_WINDOW = 4              # Minimum span preventing an artist twice within 4 songs.
@@ -915,9 +916,9 @@ class Taste:
             total += blend * COLD_START_PRIOR_WEIGHT * self.cold_start_prior(t, hour=hour)
         return total
 
-    def generate(self, mood, size, rng=None, hour=None):
+    def generate(self, mood, size, rng=None, hour=None, skip=None):
         """A cohesive mood mix: songs in the mood, max 3 per artist once enough artists fit, ~40% liked/often-played."""
-        pool = dedupe_tracks([t for t in self.tracks if in_mood(t, mood)], self.play_counts)
+        pool = dedupe_tracks([t for t in self.tracks if in_mood(t, mood) and not (skip and skip(t))], self.play_counts)
         genre_weights = Counter()
         for t in pool:
             for g in track_genres(t):
@@ -944,7 +945,7 @@ class Taste:
         )
 
     def pick(self, candidates, size, rng=None, hour=None, reserve_explore=True, strict_cap=False,
-             artist_cap=None, reserve_favs=False, extra_scores=None, smooth=True):
+             artist_cap=None, reserve_favs=False, extra_scores=None, smooth=True, explore_ratio=EXPLORE_RATIO):
         """Up to size of the candidates, best first, spread across artists. strict_cap: never let one artist go over
         the cap, even if the list comes out shorter (a Daily Mix of one artist is no mix)."""
         rng = rng or random.Random()
@@ -957,7 +958,7 @@ class Taste:
         scores = {t['id']: self.score(t, hour=hour) + extra.get(t['id'], 0.0) + rng.gauss(0, sigma) for t in candidates}
         explore_cands = [t for t in candidates if self.is_explore_candidate(t)] if reserve_explore else []
         explore_ids = {t['id'] for t in explore_cands}
-        explore_target = round(target * EXPLORE_RATIO) if explore_cands else 0
+        explore_target = round(target * explore_ratio) if explore_cands else 0
         explore_slots = _reserve_slots(target, explore_target)
 
         fav_cands = [t for t in candidates if self.is_fav_candidate(t) and t['id'] not in explore_ids] if reserve_favs else []
