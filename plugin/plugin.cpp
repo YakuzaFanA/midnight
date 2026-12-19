@@ -144,6 +144,7 @@ private:
         if (directory_.empty())
             return;
         auto finite = [](double value) { return std::isfinite(value) ? value : 0.0; };
+        heard_.ReachedEnd(track_.duration);  // a 20 s song heard to its end is not a skip at 19.8 s
         const double played = heard_.seconds();
         std::ostringstream line;
         line.imbue(std::locale::classic());

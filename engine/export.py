@@ -35,12 +35,13 @@ def playlist(name, kind, ids, by_id, subtitle=''):
     return item
 
 
-def home(store, plays_path, today=None, hour=None, data_dir=None):
+def home(store, plays_path, today=None, hour=None, data_dir=None, roots=()):
     real = getattr(store, 'path', ':memory:') not in (None, '', ':memory:')
     # deleted or moved songs leave the saved mixes and Recently played too
     by_id = {t['id']: t for t in store.tracks() if not real or taste.on_disk(t['id'])}
+    in_mixes = {tid: t for tid, t in by_id.items() if in_roots(tid, roots)}   # today's saved mixes lose a removed folder too
     cache_dir = (os.path.dirname(plays_path) or None) if data_dir is None else data_dir
-    lists = [playlist(p['name'], p['kind'], p['tracks'], by_id, p.get('subtitle', ''))
+    lists = [playlist(p['name'], p['kind'], p['tracks'], in_mixes, p.get('subtitle', ''))
              for p in autolists.refresh(store, today, hour=hour, data_dir=cache_dir)]
     recent, seen, seen_songs = [], set(), set()
     for p in sorted(store.plays(), key=lambda p: -p['at']):
@@ -171,7 +172,7 @@ def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
 
     Your songs holds only what is inside the music folders. dj_set: the session's DJ songs to keep (picked by the DJ
     together with its recorded opening); a new set is built only when there is none."""
-    data = home(store, plays_path, today=today, hour=hour)
+    data = home(store, plays_path, today=today, hour=hour, roots=roots)
     by_id = {t['id']: t for t in store.tracks() if on_disk(t['id'])}   # a deleted song leaves the kept DJ set too
     picked = []
     seen_songs = set()
@@ -200,7 +201,7 @@ def home_lists(store, plays_path, roots=(), today=None, hour=None, dj_set=None):
     lists.append({'name': 'Your songs', 'kind': 'library', 'tracks': [view(t) for t in everything]})
     if data['moods']:
         mood_taste = taste.Taste(store)
-        mood_by_id = {t['id']: t for t in mood_taste.tracks}
+        mood_by_id = {t['id']: t for t in mood_taste.tracks if in_roots(t['id'], roots)}
         for name in data['moods']:
             picked_mood = mood(store, name, songs=mood_taste, by_id=mood_by_id)
             lists.append({'name': picked_mood['name'], 'kind': KINDS_FOR_BROWSE, 'tracks': picked_mood['tracks']})

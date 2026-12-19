@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "bass.h"
+#include "bassmix.h"
 
 namespace bassio {
 
@@ -43,7 +44,8 @@ bool Init(int device, const std::string& pluginDir)
     // flac, opus, aac/m4a, wavpack, ape and alac come as add-on libraries next to libbass.so
     if (DIR* dir = opendir(pluginDir.c_str())) {
         while (const dirent* entry = readdir(dir))
-            if (!strncmp(entry->d_name, "libbass", 7) && strcmp(entry->d_name, "libbass.so") && strstr(entry->d_name, ".so"))
+            if (!strncmp(entry->d_name, "libbass", 7) && strcmp(entry->d_name, "libbass.so") &&
+                strcmp(entry->d_name, "libbassmix.so") && strstr(entry->d_name, ".so"))
                 BASS_PluginLoad((pluginDir + "/" + entry->d_name).c_str(), 0);
         closedir(dir);
     }
@@ -52,9 +54,85 @@ bool Init(int device, const std::string& pluginDir)
 
 void Free() { BASS_Free(); }
 
-Stream Open(const std::string& path, bool decode)
+static loudness::Tags Tags(Stream source)
 {
-    return BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | (decode ? BASS_STREAM_DECODE : 0));
+    loudness::Tags tags;
+    for (auto format : {BASS_TAG_OGG, BASS_TAG_APE, BASS_TAG_MP4})
+        loudness::ReadList(tags, BASS_ChannelGetTags(source, format));
+    loudness::ReadId3v2(tags, BASS_ChannelGetTags(source, BASS_TAG_ID3V2));
+    return tags;
+}
+
+bool Tagged(const std::string& path)
+{
+    const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE);
+    if (!source)
+        return true;  // skip unreadable files
+    const bool tagged = Tags(source).Any();
+    Close(source);
+    return tagged;
+}
+
+Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags)
+{
+    const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0,
+        BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | BASS_STREAM_DECODE | BASS_ASYNCFILE);
+    if (!source)
+        return 0;
+    if (tags)
+        *tags = Tags(source);
+    const auto length = BASS_ChannelGetLength(source, BASS_POS_BYTE);
+    duration = length == QWORD(-1) ? 0 : BASS_ChannelBytes2Seconds(source, length);
+    if (start > 0 && !BASS_ChannelSetPosition(source, BASS_ChannelSeconds2Bytes(source, start), BASS_POS_BYTE)) {
+        Close(source);
+        return 0;
+    }
+    const auto mixer = BASS_Mixer_StreamCreate(rate, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
+    // Decoders must survive freeing the old device after an output move.
+    if (mixer && BASS_ChannelSetDevice(source, BASS_NODEVICE) && BASS_ChannelSetDevice(mixer, BASS_NODEVICE) &&
+        BASS_Mixer_StreamAddChannel(mixer, source,
+            BASS_MIXER_CHAN_NORAMPIN | BASS_MIXER_CHAN_DOWNMIX | BASS_MIXER_CHAN_AUTOFREE))
+        return mixer;
+    Close(mixer);
+    Close(source);
+    return 0;
+}
+
+static DWORD CALLBACK Render(HSTREAM, void* buffer, DWORD bytes, void* user)
+{
+    bool end = false;
+    const int frames = static_cast<Source*>(user)->Render(static_cast<float*>(buffer), bytes / (2 * sizeof(float)), end);
+    return DWORD(frames * 2 * sizeof(float)) | (end ? BASS_STREAMPROC_END : 0);
+}
+
+Stream Output(int rate, Source& source)
+{
+    const auto stream = BASS_StreamCreate(rate, 2, BASS_SAMPLE_FLOAT, Render, &source);
+    // The source already buffers the audio. Keep edits possible up to the final device mix.
+    if (stream && !BASS_ChannelSetAttribute(stream, BASS_ATTRIB_BUFFER, 0)) {
+        Close(stream);
+        return 0;
+    }
+    return stream;
+}
+
+bool Move(Stream stream, int device)
+{
+    const auto old = BASS_GetDevice();
+    if (BASS_Init(device, 44100, 0, nullptr, nullptr))
+        device = int(BASS_GetDevice());
+    else if (BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
+        return device == -1 || DWORD(device) == old;
+    else
+        return false;
+    if (stream && !BASS_ChannelSetDevice(stream, device)) {
+        BASS_Free();
+        BASS_SetDevice(old);
+        return false;
+    }
+    if (BASS_SetDevice(old))
+        BASS_Free();
+    return BASS_SetDevice(device);
 }
 
 void Close(Stream stream)
@@ -77,44 +155,15 @@ double Position(Stream stream)
     return bytes == QWORD(-1) ? -1.0 : BASS_ChannelBytes2Seconds(stream, bytes);
 }
 
-double Length(Stream stream)
-{
-    const QWORD bytes = stream ? BASS_ChannelGetLength(stream, BASS_POS_BYTE) : QWORD(-1);
-    return bytes == QWORD(-1) ? -1.0 : BASS_ChannelBytes2Seconds(stream, bytes);
-}
-
-bool Seek(Stream stream, double seconds)
-{
-    if (!stream)
-        return false;
-    const QWORD bytes = BASS_ChannelSeconds2Bytes(stream, seconds);
-    return bytes != QWORD(-1) && BASS_ChannelSetPosition(stream, bytes, BASS_POS_BYTE);
-}
-
 void SetVolume(Stream stream, float level)
 {
     if (stream)
         BASS_ChannelSetAttribute(stream, BASS_ATTRIB_VOL, level);
 }
 
-bool GetInfo(Stream stream, Info& info)
-{
-    BASS_CHANNELINFO channel;
-    if (!stream || !BASS_ChannelGetInfo(stream, &channel))
-        return false;
-    info.rate = int(channel.freq);
-    info.channels = int(channel.chans);
-    return true;
-}
-
 int Read(Stream decoder, float* frames, int count)
 {
-    BASS_CHANNELINFO channel;
-    if (!decoder || !BASS_ChannelGetInfo(decoder, &channel) || channel.chans < 1)
-        return 0;
-    const DWORD got = BASS_ChannelGetData(decoder, frames, DWORD(count * int(channel.chans) * int(sizeof(float))) | BASS_DATA_FLOAT);
-    if (got == DWORD(-1))
-        return 0;
-    return int(got / (channel.chans * sizeof(float)));
+    const DWORD got = BASS_ChannelGetData(decoder, frames, count * 2 * sizeof(float));
+    return got == DWORD(-1) ? 0 : int(got / (2 * sizeof(float)));
 }
 }

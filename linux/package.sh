@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ ! -f linux/bass/bassmix.h || ! -f linux/bass/libbassmix.so || ! -f linux/bass/bassmix.txt ]]; then
+    echo 'Missing BASSmix. Copy bassmix.h, x86_64/libbassmix.so and bassmix.txt from https://www.un4seen.com/files/bassmix24-linux.zip into linux/bass/.' >&2
+    exit 1
+fi
 
 version=${1:-1.3.0}
 arch=$(dpkg --print-architecture)
 dist=linux/dist
 deb="$dist/midnight_${version}_${arch}.deb"
 
-if [[ ! -x linux/out/midnight || -n "${AIMP_SDK_CPP:-}" ]]; then
+if [[ ! -x linux/out/midnight || ! -f linux/out/libbassmix.so || -n "${AIMP_SDK_CPP:-}" ]]; then
     bash linux/build.sh
 fi
 
@@ -35,6 +39,7 @@ strip --strip-unneeded "$stage/usr/bin/midnight"
 # BASS is closed source: shipped as it is, not stripped
 install -m 0644 linux/out/libbass*.so "$stage/usr/lib/midnight/"
 install -m 0644 linux/bass/bass.txt "$stage/usr/share/doc/midnight/bass.txt"
+install -m 0644 linux/bass/bassmix.txt "$stage/usr/share/doc/midnight/bassmix.txt"
 
 for src in engine/*.py; do
     name=${src##*/}
@@ -118,8 +123,8 @@ Comment: Dynamically links Qt 6 libraries (Qt6Core, Qt6Gui, Qt6Widgets,
 Files: usr/lib/midnight/libbass*.so
 Copyright: Un4seen Developments Ltd
 License: BASS
-Comment: BASS audio library, https://www.un4seen.com. Free for non-commercial
- use; commercial use needs a licence from Un4seen. See bass.txt in this folder.
+Comment: BASS audio library and BASSmix, https://www.un4seen.com. Free for non-commercial
+ use; commercial use needs a licence from Un4seen. See bass.txt and bassmix.txt in this folder.
 
 License: Expat
  Permission is hereby granted, free of charge, to any person obtaining a copy

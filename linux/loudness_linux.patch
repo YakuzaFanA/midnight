@@ -1,0 +1,24 @@
+--- a/app/loudness.h
++++ b/app/loudness.h
+@@ -136,9 +136,11 @@
+     {
+         const std::string key = Key(song);
+         std::lock_guard lock(mutex_);
+-        if (key.empty() || file_.empty())
++        if (key.empty())
+             return;
+         entries_[key] = {loudness, peak};
++        if (file_.empty())
++            return;
+         char numbers[64];
+         char* end = std::to_chars(numbers, numbers + 30, loudness).ptr;
+         *end++ = '\t';
+@@ -159,7 +161,7 @@
+         const auto written = std::filesystem::last_write_time(song, error);
+         if (error)
+             return {};
+-        return song.u8string() + '\t' + std::to_string(size) + '\t' + std::to_string(written.time_since_epoch().count());
++        return song.string() + '\t' + std::to_string(size) + '\t' + std::to_string(written.time_since_epoch().count());
+     }
+     mutable std::mutex mutex_;
+     std::filesystem::path file_;

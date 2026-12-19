@@ -6,6 +6,7 @@ import tempfile
 import time
 
 LOCK_STALE_SECONDS = 60.0
+OWNER_GRACE = 10   # a lock this many stale ages old is taken even from a running process (its number may be reused)
 
 
 def data_dir():
@@ -102,6 +103,38 @@ def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=False))
 
 
+def _process_alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5   # access denied: it runs, as another user
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _owner_alive(path):
+    """True while the process that wrote the lock still runs: a slow writer keeps its lock past the stale age."""
+    try:
+        with open(path, 'rb') as f:
+            pid = int(f.read(32).decode('ascii').strip())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    return pid > 0 and _process_alive(pid)
+
+
 @contextlib.contextmanager
 def file_lock(path, wait=2.0, stale=LOCK_STALE_SECONDS):
     folder = os.path.dirname(path) or '.'
@@ -119,7 +152,8 @@ def file_lock(path, wait=2.0, stale=LOCK_STALE_SECONDS):
             break
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) > stale:
+                age = time.time() - os.path.getmtime(path)
+                if age > stale and (age > stale * OWNER_GRACE or not _owner_alive(path)):
                     os.unlink(path)
                     continue
             except FileNotFoundError:

@@ -10,6 +10,8 @@ On Ubuntu 24.04 use `dpkg-dev` (for packaging), `build-essential`, `pkg-config`,
 AIMP_SDK_CPP=/path/to/sdk/Sources/Cpp bash linux/build.sh
 ```
 
+Use the x86_64 [BASSmix archive](https://www.un4seen.com/files/bassmix24-linux.zip) for resampling and channel mixing. Copy `bassmix.h`, `libbassmix.so` and `bassmix.txt` into the same `linux/bass/` directory. Packaging also needs `bass.txt`. These third-party files stay outside Git.
+
 The build reads the UI list from `plugin/ui_sources.bat`, adds the same album-name helper as the desktop build and applies patches only to copies in `linux/out/`. The Qt window uses the shared desktop host. Qt handles Unicode album keys, Figtree, painting and file dialogs. The engine runs with system Python 3. Keep the scripts and patches LF-only.
 
 Output binary: `linux/out/midnight`. To build a `.deb` into `linux/dist/`:
@@ -35,6 +37,8 @@ The default amd64 package is `linux/dist/midnight_1.3.0_amd64.deb`. Packaging im
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio /path/to/clip.flac` also checks the supplied clip through end of playback.
   - `bash linux/test-audio-stall.sh` checks a refused connection and a blocked PulseAudio call without a sound card.
 
+`--test-audio` checks rendered samples for crossfades, edits to the queue, gapless playback, EQ, manual and automatic preamp, limiting, dither, ReplayGain and DJ voice. `--test-library` checks the artist card before and after a local `artists.tsv` appears. No online lookup is needed.
+
 BASS runs in a child process. If the output disappears or playback stops advancing for three seconds, Midnight pauses and logs an error to stderr. Press Play to reconnect from the last reported position.
 
 Offscreen rendering still needs a working sound server for playback. To check the package without installing it, run from the repository root with a new profile.
@@ -49,4 +53,4 @@ ldd "$scratch/usr/bin/midnight"
 "$scratch/usr/bin/midnight" --fixture "$scratch/Home.png"
 ```
 
-For local monitor checks, capture the sink's monitor with `parec --latency-msec=10 --raw --format=s16le --rate=44100 --channels=2` into the ignored `linux/recordings/` directory. The generated tone comes before the supplied clip. A virtual sink checks audio before the desktop or speakers. The Windows-only playback options and desktop integration gaps are listed in [PORT_PLAN.md](PORT_PLAN.md).
+For local monitor checks, capture the sink's monitor with `parec --latency-msec=10 --raw --format=s16le --rate=44100 --channels=2` into the ignored `linux/recordings/` directory. The generated tone comes before the supplied clip. A virtual sink checks audio before the desktop or speakers. See [PORT_PLAN.md](PORT_PLAN.md) for desktop integration gaps.

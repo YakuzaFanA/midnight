@@ -377,6 +377,23 @@ class PhoneSyncTest(unittest.TestCase):
                                                  songs={k * 64: v for k, v in songs.items()}))
             self.assertEqual([k * 64 for k in 'df19834'], [w['id'] for w in result['wanted']])
 
+    def test_another_song_of_the_same_size_and_length_is_sent_and_never_credited_to_the_pc_song(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'music_dirs.txt').write_text(str(folder), encoding='utf-8')
+            song = folder / 'A.mp3'
+            song.write_bytes(b'x' * 65274)
+            store = Store(str(folder / 'taste.db'))
+            store.upsert_track(str(song), title='Song A', artist='Artist A', duration=4.0)
+            store.close()
+            phone = 'b' * 64
+            result = SyncData(folder).merge(dict(
+                version=1, liked=[phone], playlists=[], plays=[[phone, 1700000000, 4.0, 4.0, 'c' * 64]],
+                songs={phone: dict(title='Song B', artist='Artist B', album='', durationMs=4000, size=65274, extension='mp3')}))
+            self.assertEqual([phone], [w['id'] for w in result['wanted']])
+            self.assertNotIn(str(song), (folder / 'sync_merge.tsv').read_text(encoding='utf-8') if (folder / 'sync_merge.tsv').exists() else '')
+            self.assertFalse((folder / 'plays.jsonl').exists())
+
     def test_the_certificate_needs_no_extra_program(self):
         with tempfile.TemporaryDirectory() as scratch, mock.patch.dict(os.environ, {'PATH': ''}):
             folder = Path(scratch)

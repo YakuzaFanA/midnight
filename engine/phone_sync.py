@@ -258,9 +258,13 @@ def same_length(a, b):
 
 
 def same_file(a, phone):
-    """Equal size and length is as good as equal content. In WAV the length alone sets the size, so the name must match too."""
+    """Equal size and length is as good as equal content, unless both are tagged with another title by another artist
+    (two CBR songs of one length can share a size). In WAV the length alone sets the size, so the name must match too."""
     name = str(phone.get('name') or '').lower()
-    return (a['size'] == phone['size'] and (phone.get('extension') != 'wav' or name and name == str(a.get('name') or '').lower())
+    key, other = song_key(a), song_key(phone)
+    other_song = bool(key and other and key[1] and other[1] and key[0] != other[0] and key[1] != other[1])
+    return (a['size'] == phone['size'] and not other_song
+            and (phone.get('extension') != 'wav' or name and name == str(a.get('name') or '').lower())
             and (not a['durationMs'] or not phone['durationMs'] or abs(a['durationMs'] - phone['durationMs']) <= 500))
 
 

@@ -57,6 +57,8 @@ bool ParseLikes(const std::string& utf8, std::vector<std::wstring>& out);
 bool LoadLikesFile(const std::wstring& path, std::vector<std::wstring>& out);
 std::string SerializeLikes(const std::vector<std::wstring>& likes);
 bool AtomicWriteBytes(const std::wstring& path, const std::string& data);
+bool SetFlagFile(const std::wstring& path, bool present);  // false when the flag could not be written or removed
+std::wstring SecondsText(double seconds);  // "90.800": seconds for an engine command line
 bool AppendPlayLine(HANDLE file, const std::string& text, decltype(&WriteFile) write = WriteFile);
 bool SaveLikesFile(const std::wstring& path, const std::vector<std::wstring>& likes);
 std::string FormatLikeEvent(const std::wstring& songPath, int rating, long long at);
@@ -492,6 +494,12 @@ public:
     void SetLibrary(Library next);
     void LibraryChanged();
     void SetArtistMerges(std::map<std::wstring, std::wstring> merges);
+    // The engine's artists.tsv: facts and an intro for "About the artist". Read again when the engine rewrites it.
+    void SetArtistInfoPath(const std::wstring& path) { artist_info_path_ = path; }
+    struct ArtistAbout {
+        std::wstring facts, intro, source;
+    };
+    const ArtistAbout* AboutArtist(const std::wstring& artist);
     void ClearBrowseTileCache();
     unsigned browse_tile_builds() const { return browse_tile_builds_; }
     void SetLikes(std::vector<std::wstring> likes);
@@ -969,6 +977,9 @@ private:
     std::vector<ArtistEntry> CollectArtists(const std::function<bool(const std::wstring&)>& matches) const;
     std::wstring ArtistKey(const std::wstring& artist) const;
     std::map<std::wstring, std::wstring> artist_merges_;
+    std::wstring artist_info_path_;
+    std::map<std::wstring, ArtistAbout> artist_about_;
+    long long artist_about_stamp_ = 0;
     void ToggleSaveList(int listIndex);
     struct SleepOption {
         RECT rect{};

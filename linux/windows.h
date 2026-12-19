@@ -16,6 +16,12 @@
 #include <filesystem>
 #include <iterator>
 
+template<size_t N, class... Args>
+inline int swprintf_s(wchar_t (&buffer)[N], const wchar_t* format, Args... args)
+{
+    return std::swprintf(buffer, N, format, args...);
+}
+
 class QImage;
 class QWidget;
 using HDC = QImage*;

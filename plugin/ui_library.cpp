@@ -1,6 +1,7 @@
 #include "ui_painter.h"
 #include "album_names.h"
 
+#include <filesystem>
 #include <random>
 #include <set>
 #include <tuple>
@@ -429,6 +430,28 @@ const PlaylistItem& View::LikedPlaylist() const
     liked_playlist_.version = library_version_;
     liked_playlist_.list = std::move(out);
     return liked_playlist_.list;
+}
+
+const View::ArtistAbout* View::AboutArtist(const std::wstring& artist)
+{
+    std::error_code missing;
+    const auto written = std::filesystem::last_write_time(std::filesystem::path(artist_info_path_), missing);
+    const long long stamp = missing ? 0 : (long long)written.time_since_epoch().count();
+    if (stamp != artist_about_stamp_) {
+        artist_about_stamp_ = stamp;
+        artist_about_.clear();
+        std::string bytes = ReadFileBytes(artist_info_path_);
+        std::istringstream stream(bytes);
+        for (std::string line; std::getline(stream, line);) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            auto fields = Split(FromUtf8(line), L'\t');
+            if (fields.size() >= 3)  // Split drops an empty last field
+                artist_about_[fields[0]] = {fields[1], fields[2], fields.size() > 3 ? fields[3] : L""};
+        }
+    }
+    const auto found = artist_about_.find(artist);
+    return found == artist_about_.end() ? nullptr : &found->second;
 }
 
 void View::SetArtistMerges(std::map<std::wstring, std::wstring> merges)

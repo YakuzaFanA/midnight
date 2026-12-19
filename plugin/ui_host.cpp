@@ -43,19 +43,6 @@ bool FileExists(const std::wstring& path)
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-void SetFlagFile(const std::wstring& path, bool present)
-{
-    if (path.empty())
-        return;
-    if (present) {
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE)
-            CloseHandle(file);
-    } else {
-        DeleteFileW(path.c_str());
-    }
-}
-
 std::wstring PlaylistItemPath(const midnight::PlaylistItemPtr& item)
 {
     return item ? item->Path() : std::wstring();
@@ -602,7 +589,7 @@ void HomeWindow::ScrobbleListen(const std::wstring& path, double playedSeconds, 
     if (engine.empty() || folder.empty())
         return;
     std::wstring command = PythonCommand(L"-B scrobble.py --listen \"" + path + L"\" --played " +
-                                         std::to_wstring((long long)playedSeconds) + L" --at " +
+                                         SecondsText(playedSeconds) + L" --at " +
                                          std::to_wstring(startedAt) + L" --data-dir \"" + folder + L"\"");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
@@ -808,6 +795,7 @@ void HomeWindow::Reload()
                                            [](const PlaylistItem& p) { return p.kind == L"dj"; }),
                             library.lists.end());
     view_.SetArtistMerges(LoadArtistMerges(dir_ + L"\\artist_merge.tsv"));
+    view_.SetArtistInfoPath(dir_ + L"\\artists.tsv");
     view_.SetLibrary(std::move(library));
     RefreshImportedTags();
     if (player_) {
@@ -1098,7 +1086,6 @@ void HomeWindow::Teardown()
     StopStats();
     StopScrobble();
     StopDjTimer();
-    CloseVisuals();
     CancelIntro(true);
     CloseDjProcess(false);
     CancelBreak(true);
@@ -1740,8 +1727,11 @@ void HomeWindow::Perform(const Action& action)
         return;
     }
     if (action.type == Action::ToggleOnline) {
-        if (!dir_.empty())
-            SetFlagFile(dir_ + L"\\no_online", !view_.settings().online);
+        if (!dir_.empty() && !SetFlagFile(dir_ + L"\\no_online", !view_.settings().online)) {
+            SettingsState shown = view_.settings();  // the switch shows what the engine will do: the flag file decides
+            shown.online = !shown.online;
+            view_.SetSettings(shown);
+        }
         Repaint();
         return;
     }
@@ -3425,7 +3415,7 @@ void HomeWindow::StepSpectrum()
     spectrumTick_ = tick;
     bool live = window && !IsIconic(window) && view_.SetSpectrum(host_->Spectrum(), seconds);
     if (live)
-        DrawVisuals();
+        view_.DrawTunnel();
     if (window && (live || spectrumLive_)) {  // also once more when they have come to rest
         HDC dc = GetDC(window);
         view_.PaintSpectrum(dc);
@@ -3435,43 +3425,6 @@ void HomeWindow::StepSpectrum()
         spectrumLive_ = live;
         StartDjTimer();
     }
-}
-
-// projectM sits beside Midnight.exe in visuals\, with its presets; without it Midnight draws its own picture.
-void HomeWindow::DrawVisuals()
-{
-    int width = 0, height = 0;
-    unsigned int* pixels = view_.PictureBuffer(width, height);
-    if (!pixels)
-        return;
-    if (!visualsTried_) {
-        visualsTried_ = true;
-        wchar_t exe[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring folder = exe;
-        folder = folder.substr(0, folder.find_last_of(L'\\')) + L"\\visuals";
-        HMODULE dll = LoadLibraryW((folder + L"\\midnight_visuals.dll").c_str());
-        auto create = dll ? (void* (*)(const wchar_t*))GetProcAddress(dll, "mv_create") : nullptr;
-        visualsFrame_ = dll ? (decltype(visualsFrame_))GetProcAddress(dll, "mv_frame") : nullptr;
-        visualsDestroy_ = dll ? (decltype(visualsDestroy_))GetProcAddress(dll, "mv_destroy") : nullptr;
-        if (create && visualsFrame_ && visualsDestroy_)
-            visuals_ = create((folder + L"\\presets").c_str());
-    }
-    if (!visuals_) {
-        view_.DrawTunnel();
-        return;
-    }
-    float sound[576 * 2];
-    int frames = host_->Waveform(sound, 576);
-    visualsFrame_(visuals_, sound, frames, width, height, pixels);
-}
-
-void HomeWindow::CloseVisuals()
-{
-    if (visuals_)
-        visualsDestroy_(visuals_);
-    visuals_ = nullptr;
-    visualsTried_ = false;
 }
 
 void HomeWindow::StopDjTimer()

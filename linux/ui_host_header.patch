@@ -14,16 +14,7 @@
      void SyncPlayer();
      void SyncOutputs();
      void SyncQueue();
-@@ -45,8 +47,6 @@
-     bool SavePlaylists();
-     bool QuestionOpen();
-     void StepSpectrum();
--    void DrawVisuals();
--    void CloseVisuals();
-     void StartPhoneSync();
-     void CheckPhoneSync();
-     void StopPhoneSync();
-@@ -59,7 +59,6 @@
+@@ -57,7 +59,6 @@
      void CheckScrobble();
      void StopScrobble();
      void PerformScrobble(const Action& action);
@@ -31,7 +22,7 @@
      void Perform(const Action& action);
      void QueueTrack(const std::wstring& path, bool playNext);
      void Enqueue(midnight::Playlist* playlist, const std::wstring& path, int insertIn, bool first);
-@@ -185,7 +184,6 @@
+@@ -183,7 +184,6 @@
      midnight::Playlist* smartPlaylist_ = nullptr;  // the one Smart Shuffle rearranged: only that one is put back
      bool playlistsRead_ = false;
      bool likesRead_ = false;
@@ -39,15 +30,3 @@
      std::vector<std::wstring> smartBasePaths_;
      std::vector<std::wstring> smartAddedPaths_;
      long long lastLineId_ = 0;
-@@ -200,11 +198,6 @@
-     ULONGLONG spectrumTick_ = 0;
-     bool animFast_ = false;  // a screen transition is running, so the timer ticks at 60 Hz
-     bool spectrumLive_ = false;  // the visualizer's bars are moving
--    // midnight_visuals.dll (projectM), loaded the first time the Visualizer page shows
--    void* visuals_ = nullptr;
--    bool visualsTried_ = false;
--    int (*visualsFrame_)(void*, const float*, int, int, int, unsigned int*) = nullptr;
--    void (*visualsDestroy_)(void*) = nullptr;
-     HANDLE phoneProcess_ = nullptr, phoneInput_ = nullptr, phoneOutput_ = nullptr;  // the engine's phone sync server
-     std::string phoneText_;      // what it has printed
-     ULONGLONG phoneTick_ = 0;

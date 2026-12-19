@@ -3,6 +3,8 @@
 #include "gdiplus.h"
 #include "../app/audio.h"
 #include "library.h"
+#include "playback.h"
+#include <QProcess>
 
 #include <QApplication>
 #include <QDir>
@@ -11,7 +13,9 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QTimer>
+#include <QThread>
 #include <cmath>
+#include <numbers>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QWidget>
@@ -222,6 +226,203 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     ok &= Check(a.Playing() && a.Position() > 2.1, "resume continues after seek", a.Position());
     const bool reachedEnd = WaitFor([&] { return !a.Playing() && a.Position() >= 2.9; }, 3000);
     ok &= Check(reachedEnd, "reaches end", a.Position());
+    const QString high = tone + ".high.wav";
+    if (!WriteTone(high, 2, 1000))
+        return Check(false, "writes second tone", 0);
+    const auto amplitude = [&](int hz) {
+        std::array<float, 4410 * 2> samples{};
+        a.Waveform(samples.data(), 4410);
+        double x = 0, y = 0;
+        for (int i = 0; i < 4410; ++i) {
+            const double angle = 2 * std::numbers::pi * hz * i / 44100;
+            x += samples[2 * i] * std::sin(angle);
+            y += samples[2 * i] * std::cos(angle);
+        }
+        return 2 * std::hypot(x, y) / 4410;
+    };
+    const QString longTone = tone + ".long.wav";
+    if (!WriteTone(longTone, 8, 1000))
+        return Check(false, "writes long tone", 0);
+    a.Play(longTone.toStdWString());
+    const bool started = WaitFor([&] { return a.Position() >= 0.5; }, 3000);
+    const double start = a.Position();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QThread::msleep(2000);  // QProcess cannot drain stdout while the parent sleeps.
+    const bool caughtUp = WaitFor([&] { return a.Position() >= start + 1.95; }, 400);
+    const double lost = elapsed.elapsed() / 1000.0 - (a.Position() - start);
+    ok &= Check(started && caughtUp && std::fabs(lost) < 0.08, "output advances with an unread pipe", lost);
+
+    elapsed.restart();
+    a.SetPosition(5);
+    const bool sought = WaitFor([&] { return a.Position() >= 5.2; }, 1500);
+    const double seekGap = elapsed.elapsed() / 1000.0 - (a.Position() - 5);
+    ok &= Check(sought && std::fabs(seekGap) < 0.08, "playing seek keeps the output clock", seekGap);
+    const auto checkTone = [&](int frames, const char* name, bool fade = false) {
+        std::vector<float> samples(2 * frames);
+        const int got = a.Waveform(samples.data(), frames);
+        const int end = int(std::llround(a.Position() * 1000)) * 44100 / 1000;
+        const int first = end - frames - (fade ? 0 : 5 * 44100);
+        double error = 0;
+        for (int i = 0; i < frames; ++i) {
+            const int frame = first + i;
+            if (!fade && frame < 0)
+                continue;
+            const double angle = fade && frame > 0 ? std::numbers::pi * frame / 88200 : 0;
+            double expected = 8000.0 / 32768 * std::sin(2 * std::numbers::pi * 1000 * frame / 44100) *
+                                    (std::cos(angle) + std::sin(angle));
+            if (!fade && frame < 220 && i >= 441) {
+                // The outgoing tone repeats every 441 frames, whatever its phase at the seek.
+                const double old = samples[2 * (i - 441)];
+                expected = old + (expected - old) * (frame + 1) / 220;
+            }
+            error = std::max(error, std::fabs(samples[2 * i] - expected));
+        }
+        return Check(first <= (fade ? -8820 : -441) && got == frames && error < 0.001, name, error);
+    };
+    ok &= checkTone(15435, "continuous tone after playing seek");
+    a.SetCrossfade(1);
+    a.SetNext(tone.toStdWString());
+    const auto queued = a.Serial();
+    const bool late = WaitFor([&] { return a.Position() >= 6.85; }, 3000);
+    const double change = a.Position();
+    elapsed.restart();
+    a.SetNext(high.toStdWString());
+    const bool switched = WaitFor([&] { return a.Serial() != queued && a.Position() >= 0.12; }, 1500);
+    const double changeGap = elapsed.elapsed() / 1000.0 - (7 - change) - a.Position();
+    ok &= Check(late && switched && a.Serial() == queued + 1 && std::fabs(changeGap) < 0.08,
+                "late queue replacement keeps the output clock", changeGap);
+    ok &= checkTone(17640, "continuous samples through late replacement", true);
+
+    a.Play(tone.toStdWString());
+    const auto before = a.Serial();
+    a.SetNext(tone.toStdWString());
+    a.SetNext(high.toStdWString());
+    WaitFor([&] { return a.Serial() != before && a.Position() >= 0.5; }, 5000);
+    const double low = amplitude(440), upper = amplitude(1000);
+    ok &= Check(a.Serial() == before + 1 && low > 0.12 && low < 0.22 && upper > 0.12 && upper < 0.22,
+                "equal-power overlap at the fade midpoint", low);
+    a.SetCrossfade(0);
+    std::array<float, Audio::kBands> gains{};
+    gains[5] = -12;
+    a.SetEqualizer(true, gains);
+    a.Play(high.toStdWString());
+    const auto serial = a.Serial();
+    a.SetNext(high.toStdWString());
+    WaitFor([&] { return a.Position() >= 0.5; }, 2500);
+    const double cut = amplitude(1000);
+    ok &= Check(cut > 0.05 && cut < 0.07, "1 kHz EQ cuts 12 dB", cut);
+    a.SetEqualizer(false, gains);
+    WaitFor([&] { return a.Position() >= 1.7; }, 2500);
+    QElapsedTimer boundary;
+    boundary.start();
+    const double left = a.Duration() - a.Position();
+    const bool advanced = WaitFor([&] { return a.Serial() != serial && a.Position() >= 0.15; }, 2000);
+    const double gap = boundary.elapsed() / 1000.0 - left - a.Position();
+    ok &= Check(advanced && a.Serial() == serial + 1 && std::fabs(gap) < 0.08, "gapless handoff (seconds lost)", gap);
+    // The same whole-second tone on both sides must be continuous down to the sample.
+    std::vector<float> join(2 * 13230);
+    a.Waveform(join.data(), 13230);
+    double error = 0;
+    const int end = int(std::llround(a.Position() * 1000)) * 44100 / 1000;
+    for (int i = 0; i < 13230; ++i) {
+        const double expected = 8000.0 / 32768 * std::sin(2 * std::numbers::pi * 1000 * (end - 13230 + i) / 44100);
+        error = std::max(error, std::fabs(join[2 * i] - expected));
+    }
+    ok &= Check(end < 13230 && error < 0.001, "no missing or repeated samples at the join", error);
+    ok &= Check(amplitude(1000) > 0.23, "EQ bypass restores level", amplitude(1000));
+    a.Stop();
+
+    // An extra EQ point at 1 kHz, plus preamp, then the same curve with auto headroom.
+    auto hz = midnight_audio::DefaultHz(), q = midnight_audio::DefaultQ();
+    std::array<int, Audio::kBands> types{};
+    hz[12] = 1000;
+    q[12] = 3;
+    gains.fill(0);
+    gains[12] = 6;
+    a.SetEqualizerShape(hz, q, types);
+    a.SetPreamp(-12, false);
+    a.SetEqualizer(true, gains);
+    a.Play(longTone.toStdWString());
+    WaitFor([&] { return a.Position() >= 0.5; }, 3000);
+    const double manual = amplitude(1000);
+    ok &= Check(manual > 0.115 && manual < 0.13, "parametric point and manual preamp", manual);
+    a.SetPreamp(-12, true);
+    Wait(350);
+    const double automatic = amplitude(1000);
+    ok &= Check(automatic > 0.055 && automatic < 0.07, "auto preamp follows the curve peak", automatic);
+    a.SetEqualizer(false, gains);
+    const bool speaking = a.PlayVoice(tone.toStdWString()) && WaitFor([&] { return a.VoicePosition() > 0.4; }, 1500);
+    ok &= Check(speaking && a.VoicePlaying() && amplitude(440) > 0.19 && amplitude(1000) > 0.19,
+                "DJ voice and song reach the same output", amplitude(440));
+    a.StopVoice();
+    Wait(350);
+    ok &= Check(!a.VoicePlaying() && amplitude(440) < 0.01, "stopping DJ leaves the song", amplitude(1000));
+    a.Stop();
+
+    const QString tagged = tone + ".tagged.flac";
+    if (QProcess::execute("ffmpeg", {"-loglevel", "error", "-nostdin", "-i", high,
+            "-metadata", "REPLAYGAIN_TRACK_GAIN=-6.75 dB", tagged}) != 0)
+        return Check(false, "create tagged FLAC", 0);
+    a.SetLevelling(true);
+    a.Play(tagged.toStdWString());
+    WaitFor([&] { return a.Position() >= 0.55; }, 2500);
+    double db = 0;
+    bool measuring = true;
+    const double levelled = amplitude(1000);
+    const bool taggedGain = a.LevelDb(db, measuring) && !measuring;
+    ok &= Check(taggedGain && std::abs(db + 6) < 0.05 && levelled > 0.115 && levelled < 0.13,
+                "ReplayGain from FLAC tags", db);
+    const QString quiet = tone + ".quiet.wav";
+    if (QProcess::execute("ffmpeg", {"-loglevel", "error", "-nostdin", "-i", high, "-af", "volume=-15dB",
+                                    "-t", "1.5", quiet}) != 0)
+        return Check(false, "create quiet mono clip", 0);
+    for (const auto& file : {high, quiet}) {
+        a.Play(file.toStdWString());
+        WaitFor([&] { return a.Position() >= 1.3; }, 3000);
+        const double measured = amplitude(1000);
+        // Mono 1 kHz at -17.25 LUFS has a peak near -14.2 dBFS.
+        ok &= Check(a.LevelDb(db, measuring) && !measuring && measured > 0.18 && measured < 0.205,
+                    "untagged loudness reaches buffered samples", measured);
+    }
+    a.Stop();
+    a.ScanLibrary({tone.toStdWString(), tagged.toStdWString()});
+    ok &= Check(WaitFor([&] { return !a.Scanning(); }, 3500), "background loudness scan completes", db);
+    a.SetLevelling(false);
+
+    Playback dsp;
+    Effects effects;
+    effects.equalizer = true;
+    const auto render = [&](float value) {
+        dsp.Reset();
+        dsp.Configure(effects);
+        std::vector<float> pcm(512, value);
+        dsp.Publish(0, pcm, pcm, {{0, std::make_shared<Playback::Gain>(), nullptr}}, true, false, false);
+        bool done;
+        dsp.Render(pcm.data(), 256, done);
+        return pcm;
+    };
+    const auto noise = render(0);
+    effects.dither = false;
+    const auto clean = render(0);
+    ok &= Check(clean == std::vector<float>(512) && noise != clean &&
+                std::all_of(noise.begin(), noise.end(), [](float x) { return std::abs(x) < 1.2e-7f; }),
+                "dither switch changes only the noise floor", noise[0]);
+    effects.preamp = 12;
+    const auto limited = render(0.9f);
+    ok &= Check(limited[0] > 0.99f && *std::max_element(limited.begin(), limited.end()) <= 1,
+                "limiter holds full scale", limited[0]);
+
+    if (!realFile.isEmpty()) {
+        a.Play(high.toStdWString(), true);
+        const auto first = a.Serial();
+        a.SetNext(realFile.toStdWString());
+        a.SetPosition(1.5);
+        a.Resume();
+        const bool joined = WaitFor([&] { return a.Serial() != first && a.Position() > 0.1; }, 3500);
+        ok &= Check(joined && a.Playing(), "queued real file follows a paused seek", a.Position());
+        a.Stop();
+    }
     {  // songs that cannot be opened are skipped, and a run of them stops playback instead of looping through the queue
         const QString junk = tone + ".junk.wma";
         QFile file(junk);
@@ -353,12 +554,33 @@ static bool CheckLibrary(View& view)
     QTemporaryDir folder;
     if (!folder.isValid())
         return false;
-    const QDir data(folder.path());
+    const QDir data(folder.filePath(QString::fromUtf8("library-\xc3\xa9")));
     if (!MakeSampleLibrary(data) || !WriteTone(data.filePath("extra.wav"), 1) ||
         !SaveAddedSongsFile(data.filePath("added_songs.tsv").toStdWString(), {TrackFromPath(L"extra.wav")}))
         return false;
 
     LoadLibrary(view, data);
+    const auto aboutFile = data.filePath("artists.tsv").toStdWString();
+    view.OpenArtistPage(L"Paper Observatory");
+    auto page = [&] {
+        QImage frame(kHomeWidth, kHomeHeight, PixelFormat32bppPARGB);
+        frame.fill(Qt::transparent);
+        view.Paint(&frame, frame.width(), frame.height());
+        return frame;
+    };
+    const auto before = page();
+    if (view.AboutArtist(L"Paper Observatory") ||
+        !AtomicWriteBytes(aboutFile, "Paper Observatory\tFormed in 2001\tA band from London.\tWikipedia\n"))
+        return false;
+    const auto* about = view.AboutArtist(L"Paper Observatory");
+    if (!about || about->facts != L"Formed in 2001" || about->intro != L"A band from London." ||
+        about->source != L"Wikipedia" || view.AboutArtist(L"Nobody") || page() == before)
+        return false;
+    std::printf("PASS About the artist loads after opening the page and changes the rendering\n");
+    const DWORD pixels[] = {0xff123456, 0x80224466};
+    Gdiplus::Bitmap wheel(2, 1, 8, PixelFormat32bppARGB, (BYTE*)pixels);
+    if (wheel.pixels.pixel(1, 0) != pixels[1])
+        return false;
     const int index = view.LibraryListIndex();
     if (index < 0)
         return false;
@@ -463,8 +685,7 @@ int main(int argc, char** argv)
     const QString output = args.at(2);
     const bool layout = view.page() == View::Page::Home && !view.effective_library_collapsed() &&
                         view.top_bar_rect().top == 8 && view.top_bar_rect().right == 1272 &&
-                        !IsRectEmpty(&view.home_add_rect()) && !IsRectEmpty(&view.phone_sync_btn_rect()) &&
-                        view.phone_sync_btn_rect().right <= view.home_add_rect().left &&
+                        !IsRectEmpty(&view.home_add_rect()) && IsRectEmpty(&view.phone_sync_btn_rect()) &&
                         view.home_show_all_rects().size() >= 2 &&
                         view.library_chip_rects().size() == 4;
     const bool painted = frame.pixelColor(0, 0) == QColor(8, 13, 31) &&

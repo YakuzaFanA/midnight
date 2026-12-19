@@ -1,5 +1,7 @@
 #include "media_controls.h"
 
+#include <atomic>
+
 #include <systemmediatransportcontrolsinterop.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
@@ -15,6 +17,7 @@ namespace media_controls {
 namespace {
 SystemMediaTransportControls controls{nullptr};
 std::wstring shown;
+std::atomic<unsigned> card{0};  // a cover that arrives after the next song was shown is not used
 }
 
 void Open(HWND window, UINT message)
@@ -49,9 +52,10 @@ void Update(const TrackItem& track, int playerState)
         controls.PlaybackStatus(playerState == 2   ? MediaPlaybackStatus::Playing
                                 : playerState == 1 ? MediaPlaybackStatus::Paused
                                                    : MediaPlaybackStatus::Stopped);
-        if (track.path == shown)
+        if (CardKey(track) == shown)
             return;
-        shown = track.path;
+        shown = CardKey(track);
+        const unsigned mine = ++card;
         auto display = controls.DisplayUpdater();
         display.ClearAll();
         display.Type(MediaPlaybackType::Music);
@@ -61,8 +65,8 @@ void Update(const TrackItem& track, int playerState)
         display.Update();
         if (track.art.empty())
             return;
-        StorageFile::GetFileFromPathAsync(track.art).Completed([display](auto&& found, AsyncStatus status) {
-            if (status != AsyncStatus::Completed)
+        StorageFile::GetFileFromPathAsync(track.art).Completed([display, mine](auto&& found, AsyncStatus status) {
+            if (status != AsyncStatus::Completed || mine != card)
                 return;
             try {
                 display.Thumbnail(RandomAccessStreamReference::CreateFromFile(found.GetResults()));

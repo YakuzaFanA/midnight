@@ -51,6 +51,18 @@ class LikesIngest(unittest.TestCase):
             by_id = {t['id']: t for t in store.tracks()}
             self.assertEqual(by_id['C:\\Music\\c.flac']['rating'], 5.0)
 
+    def test_a_damaged_path_or_endless_rating_is_skipped_and_the_rest_imported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'likes.jsonl')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('{"path": "C:/\\udc80.flac", "rating": 5}\n')
+                f.write('{"path": "C:/inf.flac", "rating": "1e999"}\n')
+                f.write(json.dumps({'path': 'C:/ok.flac', 'rating': 5}) + '\n')
+            store = Store()
+            self.addCleanup(store.close)
+            self.assertEqual(likes.ingest(store, path), 1)
+            self.assertEqual([(t['id'], t['rating']) for t in store.tracks()], [('C:/ok.flac', 5.0)])
+
     def test_truncated_file_resets_offset(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'likes.jsonl')

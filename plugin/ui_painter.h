@@ -53,6 +53,8 @@ struct Painter {
     void TextWrap(const std::wstring& text, float size, bool bold, Rgb color, Gdiplus::RectF box,
                   Gdiplus::StringAlignment align = Gdiplus::StringAlignmentNear, Gdiplus::StringAlignment line = Gdiplus::StringAlignmentNear);
     float Measure(const std::wstring& text, float size, bool bold, bool trailingSpaces = false);
+    float AboutHeight(const View::ArtistAbout& about, float width);
+    void AboutText(const View::ArtistAbout& about, float x, float top, float width);
     float CaretOffset(const std::wstring& text, float size, bool bold);
     Gdiplus::Image* Art(const std::wstring& path);
     Gdiplus::Bitmap* Scaled(const std::wstring& path, const wchar_t* use, Gdiplus::RectF src, int width, int height, int soften = 0);

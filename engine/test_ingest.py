@@ -70,6 +70,21 @@ class Ingest(unittest.TestCase):
         self.append(PLAY)
         self.assertEqual(ingest(self.store, self.path), 1)
 
+    def test_a_log_replaced_by_one_of_equal_length_is_read_from_the_start(self):
+        self.append(PLAY)
+        self.assertEqual(ingest(self.store, self.path), 1)
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(dict(PLAY, path='C:\\Music\\b.flac')) + '\n')   # same length: only a/b differ
+        self.assertEqual(ingest(self.store, self.path), 1)
+        self.assertEqual(ingest(self.store, self.path), 0)
+        self.assertEqual(sorted(p['track_id'] for p in self.store.plays()), ['C:\\Music\\a.flac', 'C:\\Music\\b.flac'])
+
+    def test_a_log_saved_before_the_fingerprint_keeps_its_place(self):
+        self.append(PLAY)
+        self.store.set_meta('plays_offset', os.path.getsize(self.path))   # read by an older build
+        self.append(dict(PLAY, path='C:\\Music\\b.flac'))
+        self.assertEqual(ingest(self.store, self.path), 1)
+
     def test_invalid_numbers_and_empty_paths_are_skipped(self):
         self.append(
             {'path': '', 'duration': 200, 'listened': 10},
@@ -80,6 +95,18 @@ class Ingest(unittest.TestCase):
         self.assertEqual(ingest(self.store, self.path), 1)
         self.assertEqual(len(self.store.plays()), 1)
         self.assertTrue(math.isfinite(self.store.plays()[0]['listened']))
+
+    def test_a_line_the_database_cannot_hold_is_skipped_and_the_rest_imported(self):
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(PLAY) + '\n')
+            f.write('{"path": "C:\\\\Music\\\\bad.flac", "title": "\\ud800", "duration": 200, "listened": 190}\n')
+            f.write('{"path": "C:\\\\Music\\\\\\udc80.flac", "duration": 200, "listened": 190}\n')
+            f.write(json.dumps(dict(PLAY, path='C:\\Music\\b.flac')) + '\n')
+        self.assertEqual(ingest(self.store, self.path), 3)
+        self.assertEqual(ingest(self.store, self.path), 0)
+        titles = {t['id']: t['title'] for t in self.store.tracks()}
+        self.assertEqual(titles['C:\\Music\\bad.flac'], None)
+        self.assertEqual(sorted(titles), ['C:\\Music\\a.flac', 'C:\\Music\\b.flac', 'C:\\Music\\bad.flac'])
 
     def test_zero_duration_or_non_positive_bpm_keeps_existing_metadata(self):
         self.append(PLAY, dict(PLAY, duration=0, bpm=-10, listened=0))

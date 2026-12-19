@@ -1,6 +1,7 @@
 import os
 
 import art
+import artistinfo
 import feelings
 import covers
 import bpm
@@ -90,6 +91,7 @@ def main():
         lyrics.spawn_fill()
         covers.spawn_fill()
         feelings.spawn_fill()
+        artistinfo.spawn_fill()
     print(f'Midnight: {added} new plays, {found} tempos measured, home.tsv written')
 
 

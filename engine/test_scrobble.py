@@ -524,6 +524,13 @@ class ScrobbleTest(unittest.TestCase):
         self.assertFalse(scrobble.counts_as_listen(29.9, 60.0))
         self.assertTrue(scrobble.counts_as_listen(30.0, 60.0))
 
+        # Short tracks: never under 30 s, the same rule the player uses before it sends a play
+        self.assertFalse(scrobble.counts_as_listen(25.0, 40.0))
+        self.assertFalse(scrobble.counts_as_listen(20.0, 20.0))
+        self.assertTrue(scrobble.counts_as_listen(30.0, 40.0))
+        # Fractions count: 90.8 s of 181 s is past half
+        self.assertTrue(scrobble.counts_as_listen(90.8, 181.0))
+
         # Unknown duration: requires 4 minutes
         self.assertFalse(scrobble.counts_as_listen(239.0, None))
         self.assertTrue(scrobble.counts_as_listen(240.0, None))

@@ -2,6 +2,7 @@
 #include "ui_text.h"
 #include "ui_view.h"
 
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -568,4 +569,26 @@ bool ParseScrobbleStatus(const std::string& json, ScrobbleState& out)
     out.user = JsonStringField(json, "user");
     out.error = JsonStringField(json, "last_error");
     return true;
+}
+
+bool SetFlagFile(const std::wstring& path, bool present)
+{
+    if (path.empty())
+        return false;
+    if (present) {
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+        CloseHandle(file);
+        return true;
+    }
+    return DeleteFileW(path.c_str()) || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;  // gone either way
+}
+
+std::wstring SecondsText(double seconds)
+{
+    // Whole milliseconds, written without the locale: 90.8 s must not become 90, or "90,800" on a comma locale
+    const long long ms = std::isfinite(seconds) && seconds > 0 ? std::llround(seconds * 1000.0) : 0;
+    wchar_t fraction[4] = {wchar_t(L'0' + ms % 1000 / 100), wchar_t(L'0' + ms % 100 / 10), wchar_t(L'0' + ms % 10), 0};
+    return std::to_wstring(ms / 1000) + L"." + fraction;
 }

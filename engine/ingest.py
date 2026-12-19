@@ -1,9 +1,21 @@
+import hashlib
 import json
 import math
 import os
 
 OFFSET_KEY = 'plays_offset'
+TAIL_KEY = 'plays_tail'   # fingerprint of the log just before the offset
+TAIL_BYTES = 4096
 TRACK_FIELDS = ('title', 'artist', 'album', 'genre')
+
+
+def storable(text):
+    """False for text the database cannot hold (a lone UTF-16 half from a damaged line): one such line must not stop the rest."""
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def ingest(store, path):
@@ -17,14 +29,23 @@ def ingest(store, path):
         return read_plays(store, path)
 
 
+def tail_digest(f, end):
+    """Fingerprint of the bytes just before end: they change when the log was replaced or cut, even at equal length."""
+    start = max(0, end - TAIL_BYTES)
+    f.seek(start)
+    return hashlib.sha256(f.read(end - start)).hexdigest()
+
+
 def read_plays(store, path):
     offset = int(store.get_meta(OFFSET_KEY, 0))
-    if offset > os.path.getsize(path):
-        offset = 0
     with open(path, 'rb') as f:
+        saved = store.get_meta(TAIL_KEY)
+        if offset > os.path.getsize(path) or (offset and saved is not None and tail_digest(f, offset) != saved):
+            offset = 0   # another log, as when it is shorter now: read it from the start
         f.seek(offset)
         data = f.read()
-    complete = data[:data.rfind(b'\n') + 1]
+        complete = data[:data.rfind(b'\n') + 1]
+        store.set_meta(TAIL_KEY, tail_digest(f, offset + len(complete)))
     added = 0
     for line in complete.splitlines():
         try:
@@ -33,11 +54,11 @@ def read_plays(store, path):
             listened, duration = float(play['listened']), float(play['duration'])
         except (ValueError, KeyError, TypeError, OverflowError):
             continue
-        if not isinstance(track_id, str) or not track_id.strip():
+        if not isinstance(track_id, str) or not track_id.strip() or not storable(track_id):
             continue
         if not (math.isfinite(listened) and math.isfinite(duration)) or listened < 0 or duration < 0:
             continue
-        fields = {k: play[k] for k in TRACK_FIELDS if isinstance(play.get(k), str) and play[k]}
+        fields = {k: play[k] for k in TRACK_FIELDS if isinstance(play.get(k), str) and play[k] and storable(play[k])}
         raw_bpm = play.get('bpm')
         try:
             bpm = float(raw_bpm) if raw_bpm is not None else 0.0

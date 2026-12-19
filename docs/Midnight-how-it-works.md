@@ -95,6 +95,10 @@ Windows only, under **Settings**, then **DSP**:
 
 Windows only. Under **Settings**, then **General**, pick your own accent and background on a color wheel. **Reset** goes back to the default.
 
+## About the artist
+
+With Online lookups on, the artist page and the Now Playing view show where an artist is from, when they started and a short introduction. It comes from English Wikipedia, else the artist's own website, else Discogs, and says which. Only the artist's name is sent to the lookup services; an artist's website is one MusicBrainz lists. An artist none of them knows just shows the song count.
+
 ## Folder covers
 
 If every song in a folder has the same album tag, Midnight can use `cover.jpg`, `cover.png`, `folder.jpg` or `folder.png` as the cover. Art embedded in a song wins over that. With Online lookups on, it can also look up missing covers on the web. If the album finds nothing (common with compilations), it tries the song title.

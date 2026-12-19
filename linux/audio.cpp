@@ -1,5 +1,6 @@
 #include "../app/audio.h"
-#include "bassio.h"
+#include "playback.h"
+#include "levels.h"
 
 #include <QAudioBuffer>
 #include <QCoreApplication>
@@ -7,18 +8,23 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QSocketNotifier>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
 #include <QTimer>
+#include <QtEndian>
 #include <cmath>
 #include <complex>
 #include <deque>
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
-constexpr int kRate = 44100;
+QString cacheFile;
+constexpr int kRate = Playback::rate;
 constexpr int kFft = 2048;
 constexpr int kHistoryMs = 650;  // maximum visualizer delay plus 150 ms of samples
 
@@ -28,8 +34,8 @@ bool ReadableAudio(const std::wstring& path)
     return file.isFile() && file.isReadable();
 }
 
-enum class Command { Play, Pause, Resume, Seek, Stop, Volume, Device };
-enum class Reply { Devices, Progress, Samples, End, Failed };
+enum class Command { Play, Pause, Resume, Seek, Stop, Volume, Device, Next, Fade, Configure, Cache, Scan, Voice };
+enum class Reply { Devices, Progress, Samples, Advanced, End, Failed, Voice, Level, Scanned };
 
 template<class... Args>
 QByteArray Packet(const Args&... args)
@@ -41,27 +47,83 @@ QByteArray Packet(const Args&... args)
 }
 
 // BASS plays the song in this child process, so a stalled sound server can freeze it without freezing Midnight.
-// A second, decode-only stream of the same file feeds the visualizer.
 struct Backend {
-    QFile pipe;
-    QTimer clock;
+    Playback output;
+    Levels levels;
+    bool normalize = false, scanning = false;
+    int voiceId = 0;
+    double reportedGain = -1;
+    unsigned scanId = 0;
+    QByteArray replies;
+    std::vector<float> batch, tails;
+    std::vector<Playback::Section> parts;
+    qint64 sent = 0;
     QString device, path;
-    bassio::Stream stream = 0, decoder = 0;
-    qint64 decodedUntil = 0, startPosition = 0;  // decodedUntil in microseconds
+    struct Track {
+        bassio::Stream decoder = 0;
+        qint64 length = 0;
+        QString file;
+        std::shared_ptr<Playback::Gain> gain;
+        bool known = false;
+        unsigned version = 0;
+
+        void Refresh(Levels& levels)
+        {
+            version = levels.version;
+            double target;
+            if (!known && decoder && levels.Lookup(file, target)) {
+                gain->target = target;
+                known = true;
+            }
+        }
+
+        void Open(Levels& levels, const QString& file, qint64 frame = 0)
+        {
+            Close();
+            if (file.isEmpty())
+                return;
+            double duration = 0;
+            loudness::Tags tags;
+            decoder = bassio::Decoder(file.toStdString(), kRate, double(frame) / kRate, duration, &tags);
+            if (!decoder)
+                return;
+            this->file = file;
+            length = std::llround(duration * kRate);
+            gain = std::make_shared<Playback::Gain>();
+            known = tags.Any();
+            if (known)
+                gain->target = Levels::Gain(tags.Gain() + 0.75, tags.Peak());
+            Refresh(levels);
+        }
+
+        void Close()
+        {
+            bassio::Close(decoder);
+            decoder = 0;
+            length = 0;
+        }
+    };
+
+    Track current, next, tail;
+    QString following;
+    bassio::Stream stream = 0;
+    qint64 previousLength = 0, written = 0, origin = 0, overlap = 0, fade = 0;
+    std::optional<qint64> boundary;
+    bool draining = false;
     int generation = 0, deviceIndex = -2;
     float volume = 1;
     bool active = false, paused = false, ready = false;
 
     Backend()
     {
-        pipe.open(stdout, QIODevice::WriteOnly);
-        clock.setInterval(25);
-        QObject::connect(&clock, &QTimer::timeout, &clock, [this] { Tick(); });
+        batch.reserve(2 * (output.ahead + 1024));
+        tails.reserve(batch.capacity());
         SelectDevice();
     }
 
     ~Backend()
     {
+        levels.Stop();
         FreeStreams();
         if (ready)
             bassio::Free();
@@ -70,27 +132,56 @@ struct Backend {
     template<class... Args>
     void Send(Reply reply, const Args&... args)
     {
-        pipe.write(Packet(Packet(reply, generation, args...)));
-        pipe.flush();
+        if ((reply == Reply::Samples || reply == Reply::Progress) && replies.size() > 65536)
+            return;
+        replies.append(Packet(Packet(reply, generation, args...)));
     }
 
-    qint64 PositionMs() const
+    bool Flush()
     {
-        const double seconds = bassio::Position(stream);
-        return seconds < 0 ? 0 : qint64(seconds * 1000.0 + 0.5);
+        if (replies.isEmpty())
+            return true;
+        const auto n = write(STDOUT_FILENO, replies.constData(), replies.size());
+        if (n < 0)
+            return errno == EAGAIN || errno == EINTR;
+        replies.remove(0, n);
+        return true;
     }
 
-    qint64 DurationMs() const
+    void Visualize(qint64 cursor)
     {
-        const double seconds = bassio::Length(stream);
-        return seconds < 0 ? 0 : qint64(seconds * 1000.0 + 0.5);
+        float samples[2048];
+        while (sent < cursor) {
+            const int n = int(std::min<qint64>(1024, cursor - sent));
+            output.Copy(sent, samples, n);
+            // Rendered samples belong to the output clock even if the queue changes.
+            Send(Reply::Samples, sent - origin,
+                 QByteArray::fromRawData(reinterpret_cast<const char*>(samples), n * 2 * sizeof(float)));
+            sent += n;
+        }
     }
+
+    qint64 Heard() const
+    {
+        return std::max<qint64>(0, std::llround(bassio::Position(stream) * kRate));
+    }
+
+    qint64 PositionMs() const { return std::max<qint64>(0, Heard() - origin) * 1000 / kRate; }
+    qint64 DurationMs() const { return ((boundary ? previousLength : current.length) * 1000 + kRate / 2) / kRate; }
 
     void FreeStreams()
     {
-        bassio::Close(decoder);
+        current.Close();
+        next.Close();
+        tail.Close();
         bassio::Close(stream);
-        decoder = stream = 0;
+        stream = 0;
+        output.Reset();
+        reportedGain = -1;
+        voiceId = 0;
+        sent = 0;
+        boundary.reset();
+        origin = 0;
     }
 
     // The add-ons sit next to the program when it is built in place, in /usr/lib/midnight when installed.
@@ -105,34 +196,118 @@ struct Backend {
         const int wanted = bassio::FindDevice(device.toStdString());
         if (ready && wanted == deviceIndex)
             return true;
-        if (ready)
-            bassio::Free();
+        if (ready) {
+            if (bassio::Move(stream, wanted))
+                deviceIndex = wanted;
+            return true;
+        }
         ready = bassio::Init(wanted, PluginDir().toStdString());
         deviceIndex = ready ? wanted : -2;
         return ready;
     }
 
-    void ResetDecoder(qint64 ms)
+    // Both songs use the same output clock. Change the displayed song only once the device reaches the join.
+    void Advance(qint64 heard)
     {
-        decodedUntil = ms * 1000;
-        if (!decoder)
-            decoder = bassio::Open(path.toStdString(), true);
-        if (decoder)
-            bassio::Seek(decoder, ms / 1000.0);
+        if (!boundary || heard < *boundary)
+            return;
+        const auto elapsed = *boundary - origin;
+        origin = *boundary;
+        boundary.reset();
+        path = following;
+        following.clear();
+        reportedGain = -1;
+        Send(Reply::Advanced, (heard - origin) * 1000 / kRate, DurationMs(), elapsed);
+    }
+
+    qint64 FadeLength(qint64 length) const
+    {
+        return std::min({fade, length / 2, next.length / 2});
+    }
+
+    void Pump(bool seek = false, bool restartFade = false)
+    {
+        constexpr int block = 1024;
+        float samples[2 * block], outgoing[2 * block];
+        const qint64 first = written;
+        const qint64 target = (seek ? first : output.Cursor()) + output.ahead;
+        batch.clear();
+        tails.clear();
+        parts.clear();
+        while (!draining && written < target) {
+            int wanted = block;
+            qint64 at = written - boundary.value_or(origin);
+            if (next.decoder && !tail.decoder) {
+                const auto left = current.length - at;
+                const auto limit = FadeLength(current.length);
+                if (limit && left > 0 && left <= limit) {
+                    previousLength = current.length;
+                    overlap = left;
+                    std::swap(tail, current);
+                    std::swap(current, next);
+                    boundary = written;
+                    at = 0;
+                } else if (left > limit) {
+                    wanted = int(std::min<qint64>(block, left - limit));
+                }
+            }
+            const int count = bassio::Read(current.decoder, samples, wanted);
+            if (!count) {
+                if (next.decoder) {
+                    tail.Close();
+                    previousLength = current.length;
+                    current.Close();
+                    std::swap(current, next);
+                    boundary = written;
+                    continue;
+                }
+                draining = true;
+                break;
+            }
+            if (parts.empty() || parts.back().song != current.gain || bool(parts.back().tail) != bool(tail.decoder))
+                parts.push_back({written - first, current.gain, tail.decoder ? tail.gain : nullptr});
+            const auto offset = tails.size();
+            tails.resize(offset + 2 * count);
+            if (tail.decoder) {
+                const int n = bassio::Read(tail.decoder, outgoing, int(std::min<qint64>(count, overlap - at)));
+                for (int i = 0; i < n; ++i) {
+                    const double angle = (at + i) * std::numbers::pi / (2 * overlap);
+                    for (int j = 2 * i; j < 2 * i + 2; ++j) {
+                        tails[offset + j] = float(outgoing[j] * std::cos(angle));
+                        samples[j] *= float(std::sin(angle));
+                    }
+                }
+                if (!n || at + count >= overlap)
+                    tail.Close();
+            }
+            batch.insert(batch.end(), samples, samples + 2 * count);
+            written += count;
+        }
+        const qint64 shift = output.Publish(first, batch, tails, parts, draining, seek, restartFade) - first;
+        written += shift;
+        origin += shift;
+        if (boundary)
+            *boundary += shift;
     }
 
     bool OpenStream(qint64 ms)
     {
-        stream = bassio::Open(path.toStdString(), false);
+        current.Open(levels, path, ms * kRate / 1000);
+        if (normalize && !current.known && current.decoder)
+            levels.Schedule({path}, true);
+        if (!current.decoder)
+            return false;
+        stream = bassio::Output(kRate, output);
         if (!stream)
             return false;
+        origin = -ms * kRate / 1000;
+        written = 0;
+        draining = false;
+        next.Open(levels, following);
         bassio::SetVolume(stream, volume);
-        if (ms)
-            bassio::Seek(stream, ms / 1000.0);
-        ResetDecoder(ms);
+        Pump();
         if (!paused && !bassio::Play(stream))
             return false;
-        clock.start();
         return true;
     }
 
@@ -147,24 +322,28 @@ struct Backend {
     void SelectDevice()
     {
         SendDevices();
-        const qint64 at = active ? PositionMs() : 0;
-        const int before = deviceIndex;
-        if (!Init()) {
-            if (active)
-                Finish(Reply::Failed);
-            return;
-        }
-        if (active && deviceIndex != before) {  // the output changed under a playing song: carry on from the same place
-            FreeStreams();
-            if (!OpenStream(at))
-                Finish(Reply::Failed);
-        }
+        if (!Init() && active)
+            Finish(Reply::Failed);
     }
 
     void Progress()
     {
-        if (active)
-            Send(Reply::Progress, PositionMs(), DurationMs());
+        if (!active)
+            return;
+        if (normalize && !boundary) {
+            const double gain = current.known ? current.gain->target.load() : 0.;
+            if (reportedGain != gain) {
+                reportedGain = gain;
+                Send(Reply::Level, gain);
+            }
+        }
+        if (voiceId) {
+            const double at = output.VoicePosition();
+            Send(Reply::Voice, voiceId, at);
+            if (at < 0)
+                voiceId = 0;
+        }
+        Send(Reply::Progress, PositionMs(), DurationMs());
     }
 
     void Finish(Reply result)
@@ -172,7 +351,6 @@ struct Backend {
         if (!active)
             return;
         active = false;
-        clock.stop();
         // BASS's position trails the sound it has already handed to the device, so a song that ended is at its end.
         const qint64 duration = DurationMs();
         Send(result, result == Reply::End ? duration : PositionMs(), duration);
@@ -181,45 +359,72 @@ struct Backend {
 
     void Tick()
     {
+        if (scanning && !levels.busy) {
+            scanning = false;
+            Send(Reply::Scanned, scanId);
+        }
         if (!active)
             return;
-        if (!paused && bassio::Stopped(stream))
-            return Finish(Reply::End);
+        for (auto* track : {&current, &next, &tail})
+            if (track->decoder && !track->known && track->version != levels.version)
+                track->Refresh(levels);
+        Visualize(output.Cursor());
+        const auto heard = Heard();
+        Advance(heard);
+        if (!paused && bassio::Stopped(stream)) {
+            if (draining)
+                Advance(written);
+            return Finish(draining ? Reply::End : Reply::Failed);
+        }
+        if (!paused && !draining)
+            Pump();
         Progress();
-        Pump();
     }
 
-    // Sends the decoded sound a little ahead of what is playing, with the time each piece belongs to.
-    void Pump()
+    bool BufferedFade() const
     {
-        bassio::Info info;
-        if (!decoder || !bassio::GetInfo(decoder, info) || info.rate < 8000 || info.channels < 1)
-            return;
-        const qint64 now = 1000 * PositionMs();
-        std::vector<float> frames(size_t(4096) * size_t(info.channels));
-        for (int chunk = 0; chunk < 8 && decodedUntil <= now + 250000; ++chunk) {
-            const double at = bassio::Position(decoder);
-            if (at < 0)
-                return;
-            const qint64 start = qint64(at * 1e6 + 0.5);
-            const int count = bassio::Read(decoder, frames.data(), 4096);
-            if (count <= 0)
-                return;
-            decodedUntil = start + qint64(count) * 1000000 / info.rate;
-            if (decodedUntil < now - 1000 * kHistoryMs)
-                continue;
-            // the visualizer works at kRate: other rates are resampled linearly
-            const int out = int(qint64(count) * kRate / info.rate);
-            QByteArray data(int(size_t(out) * size_t(info.channels) * sizeof(float)), 0);
-            auto* to = reinterpret_cast<float*>(data.data());
-            for (int i = 0; i < out; ++i) {
-                const double at = double(i) * info.rate / kRate;
-                const int a = std::min(int(at), count - 1), b = std::min(a + 1, count - 1);
-                const float t = float(at - a);
-                for (int ch = 0; ch < info.channels; ++ch)
-                    to[i * info.channels + ch] = frames[a * info.channels + ch] * (1 - t) + frames[b * info.channels + ch] * t;
+        return next.decoder && !tail.decoder && written - origin > current.length - FadeLength(current.length);
+    }
+
+    void Replace(std::optional<qint64> seek = {})
+    {
+        const qint64 first = output.Cursor();
+        if (!seek)
+            Visualize(first);
+        if (!seek && boundary && first - origin >= previousLength) {
+            // The device has already taken the last frame of the outgoing song.
+            current.Open(levels, following);
+            tail.Close();
+            written = first;
+            boundary = first;
+            draining = !current.decoder;
+            if (draining) {
+                current.length = previousLength;
+                boundary.reset();
             }
-            Send(Reply::Samples, start, info.channels, int(QAudioFormat::Float), data);
+            Pump();
+            return;
+        }
+        if (boundary || seek)
+            next.Open(levels, following);
+        // Rebuild the same overlap from frame zero of the replacement, even if BASS has entered it.
+        const auto limit = FadeLength(previousLength);
+        const bool restartFade = !seek && boundary && limit > 0 && *boundary == origin + previousLength - limit;
+        written = restartFade ? *boundary : first;
+        const qint64 frame = seek ? *seek * kRate / 1000 : written - origin;
+        current.Open(levels, path, frame);
+        if (!current.decoder)
+            return Finish(Reply::Failed);
+        tail.Close();
+        boundary.reset();
+        origin = written - frame;
+        draining = false;
+        Pump(seek.has_value(), restartFade);
+        if (seek) {
+            // Keep the last 100 ms on the new timeline so the waveform spans the splice.
+            const auto splice = written - qint64(batch.size() / 2);
+            sent = splice - std::min({splice, frame, qint64(kRate / 10)});
+            Visualize(splice);
         }
     }
 
@@ -230,30 +435,95 @@ struct Backend {
         in >> command >> generation;
         if (command == Command::Play || command == Command::Stop) {
             active = false;
-            clock.stop();
             FreeStreams();
             if (command == Command::Stop)
                 return;
+            following.clear();
+            qint64 startPosition;
             in >> path >> paused >> startPosition;
             active = true;
             SendDevices();  // a device plugged in since the last song shows up in the list
             if (!Init())
                 return Finish(Reply::Failed);
             if (!OpenStream(startPosition))  // a file BASS cannot open is skipped; a device that refuses to play is a failure
-                return Finish(stream ? Reply::Failed : Reply::End);
+                return Finish(current.decoder ? Reply::Failed : Reply::End);
         } else if (command == Command::Volume) {
             in >> volume;
             bassio::SetVolume(stream, volume);
         } else if (command == Command::Device) {
             in >> device;
             SelectDevice();
+        } else if (command == Command::Fade) {
+            double seconds;
+            in >> seconds;
+            const auto frames = std::llround(seconds * kRate);
+            if (frames != fade) {
+                fade = frames;
+                if (boundary || BufferedFade())
+                    Replace();
+            }
+        } else if (command == Command::Cache) {
+            QString file;
+            in >> file;
+            levels.Open(file);
+        } else if (command == Command::Scan) {
+            QStringList paths;
+            in >> scanId >> paths;
+            scanning = !paths.empty();
+            levels.Schedule(std::move(paths), false);
+        } else if (command == Command::Configure) {
+            Effects effects;
+            in >> effects;
+            output.Configure(effects);
+            if (normalize != effects.normalize) {
+                normalize = effects.normalize;
+                reportedGain = -1;
+                if (normalize && active)
+                    levels.Schedule({path, following}, true);
+            }
+        } else if (command == Command::Voice) {
+            QString file;
+            in >> voiceId >> file;
+            std::vector<float> data;
+            if (active && !file.isEmpty()) {
+                double duration = 0;
+                auto decoder = bassio::Decoder(file.toStdString(), kRate, 0, duration);
+                if (decoder && duration > 0 && duration <= 180) {
+                    data.resize(2 * std::llround(duration * kRate));
+                    int frames = 0;
+                    const int total = int(data.size() / 2);
+                    while (frames < total) {
+                        const int n = bassio::Read(decoder, data.data() + frames * 2, total - frames);
+                        if (!n)
+                            break;
+                        frames += n;
+                    }
+                    data.resize(frames * 2);
+                }
+                bassio::Close(decoder);
+            }
+            output.Speak(std::move(data));
         } else if (active) {
-            if (command == Command::Seek) {
-                in >> startPosition;
-                bassio::Seek(stream, startPosition / 1000.0);
-                ResetDecoder(startPosition);
-                if (!paused && bassio::Stopped(stream))
-                    bassio::Play(stream);
+            if (command == Command::Next) {
+                in >> following;
+                if (normalize && !following.isEmpty())
+                    levels.Schedule({following}, true);
+                if (boundary) {
+                    Replace();
+                } else {
+                    next.Open(levels, following);
+                    if (BufferedFade())
+                        Replace();
+                    else if (draining && next.decoder) {
+                        draining = false;
+                        Pump();
+                    }
+                }
+            } else if (command == Command::Seek) {
+                qint64 ms;
+                in >> ms;
+                reportedGain = -1;
+                Replace(ms);
             } else if (command == Command::Pause) {
                 paused = true;
                 bassio::Pause(stream);
@@ -270,36 +540,63 @@ struct Backend {
 
 int RunAudioBackend()
 {
+    const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+    if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) < 0)
+        return 1;
     Backend backend;
-    QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
     QByteArray pending;
-    QObject::connect(&input, &QSocketNotifier::activated, &input, [&] {
-        char bytes[4096];
-        const auto n = read(STDIN_FILENO, bytes, sizeof(bytes));
-        if (n <= 0)
-            return QCoreApplication::quit();
-        pending.append(bytes, n);
-        QDataStream in(&pending, QIODevice::ReadOnly);
-        QByteArray packet;
-        qint64 consumed = 0;
-        while ((in >> packet).status() == QDataStream::Ok) {
-            backend.Handle(packet);
-            consumed = in.device()->pos();
+    for (;;) {
+        if (!backend.Flush())
+            return 1;
+        pollfd pipes[] = {{STDIN_FILENO, POLLIN, 0}, {STDOUT_FILENO, 0, 0}};
+        if (!backend.replies.isEmpty())
+            pipes[1].events = POLLOUT;
+        if (poll(pipes, 2, backend.active ? 20 : backend.scanning ? 100 : -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            return 1;
         }
-        pending.remove(0, consumed);
-    });
-    return QCoreApplication::exec();
+        if (pipes[0].revents) {
+            char bytes[4096];
+            const auto n = read(STDIN_FILENO, bytes, sizeof(bytes));
+            if (n <= 0)
+                return 0;
+            pending.append(bytes, n);
+            QDataStream in(&pending, QIODevice::ReadOnly);
+            QByteArray packet;
+            qint64 consumed = 0;
+            while (pending.size() - consumed >= 4 &&
+                   qFromBigEndian<quint32>(pending.constData() + consumed) <= pending.size() - consumed - 4) {
+                in >> packet;
+                if (in.status() != QDataStream::Ok)
+                    return 1;
+                backend.Handle(packet);
+                consumed = in.device()->pos();
+            }
+            pending.remove(0, consumed);
+        }
+        if (pipes[1].revents & (POLLHUP | POLLERR))
+            return 1;
+        if (!pipes[1].revents || pipes[0].revents)
+            backend.Tick();
+    }
 }
 
 struct Audio::Impl {
     struct Decoded {
         QAudioBuffer buffer;
-        qint64 start;
+        qint64 start;  // frame relative to the audible song, negative across a join
     };
 
     QProcess backend;
     QTimer watchdog;
     std::deque<Decoded> decoded;
+    double fade = 0;
+    Effects effects, sentEffects;
+    double voiceAt = -1, levelGain = 0;
+    int voiceId = 0;
+    unsigned scanId = 0;
+    bool scanning = false;
     std::vector<std::wstring> names;
     std::wstring path, next, device;
     HWND window = nullptr;
@@ -345,6 +642,8 @@ struct Audio::Impl {
             return;
         ++generation;
         failed = true;
+        scanning = false;
+        voiceAt = -1;
         unplayable = 0;
         paused = active;
         qWarning("Midnight: audio output unavailable or stalled. Check PulseAudio and press Play to retry.");
@@ -358,6 +657,14 @@ struct Audio::Impl {
             backend.write(Packet(Packet(command, generation, args...)));
     }
 
+    void Configure(bool force = false)
+    {
+        if (force || effects != sentEffects) {
+            Send(Command::Configure, effects);
+            sentEffects = effects;
+        }
+    }
+
     void Connect()
     {
         if (backend.state() != QProcess::NotRunning)
@@ -366,6 +673,9 @@ struct Audio::Impl {
         backend.start(QCoreApplication::applicationFilePath(), {"--audio-backend"});
         Send(Command::Volume, silent ? 0.f : volume);
         Send(Command::Device, QString::fromStdWString(device));
+        Send(Command::Fade, fade);
+        Send(Command::Cache, cacheFile);
+        Configure(true);
         watchdog.start();
     }
 
@@ -387,43 +697,68 @@ struct Audio::Impl {
                 watchdog.stop();
             return;
         }
+        if (reply == Reply::Scanned) {
+            unsigned done;
+            in >> done;
+            if (done == scanId)
+                scanning = false;
+            return;
+        }
         if (id != generation || !active)
             return;
+        if (reply == Reply::Level) {
+            in >> levelGain;
+            return;
+        }
+        if (reply == Reply::Voice) {
+            int current;
+            double seconds;
+            in >> current >> seconds;
+            if (current == voiceId)
+                voiceAt = seconds;
+            return;
+        }
         if (reply == Reply::Failed)
             return Fail();
         if (reply == Reply::Samples) {
             qint64 start;
-            int channels, type;
             QByteArray data;
-            in >> start >> channels >> type >> data;
+            in >> start >> data;
             QAudioFormat format;
             format.setSampleRate(kRate);
-            format.setChannelCount(channels);
-            format.setSampleFormat(QAudioFormat::SampleFormat(type));
+            format.setChannelCount(2);
+            format.setSampleFormat(QAudioFormat::Float);
             decoded.push_back({QAudioBuffer(data, format), start});
             return;
         }
         qint64 now;
         in >> now >> duration;
-        if (now > position && !paused)
+        if (reply == Reply::Advanced) {
+            ++serial;
+            path = next;
+            levelGain = 0;
+            next.clear();
+            requestedNext = false;
+            unplayable = 0;
+            qint64 elapsed;
+            in >> elapsed;
+            for (auto& chunk : decoded)
+                chunk.start -= elapsed;
+            Post(AudioEvent::Advanced);
+        }
+        if ((reply == Reply::Advanced || now > position) && !paused)
             watchdog.start();
         position = now;
-        while (!decoded.empty() && decoded.front().start + decoded.front().buffer.duration() < (position - kHistoryMs) * 1000)
+        while (!decoded.empty() && decoded.front().start + decoded.front().buffer.frameCount() < (position - kHistoryMs) * kRate / 1000)
             decoded.pop_front();
         if (reply == Reply::End) {
             unplayable = duration > 0 ? 0 : unplayable + 1;
             if (unplayable >= 20)
                 return Fail();
-            const auto following = next;
-            if (!following.empty() && ReadableAudio(following)) {
-                Start(following, false);
-                Post(AudioEvent::Advanced);
-            } else {
-                watchdog.stop();
-                active = paused = false;
-                Post(AudioEvent::Ended);
-            }
-        } else if (!requestedNext && duration > 0 && duration - position <= 15000) {
+            watchdog.stop();
+            active = paused = false;
+            Post(AudioEvent::Ended);
+        } else if (!requestedNext && duration > 0 && duration - position <= 15000 + fade * 1000) {
             requestedNext = true;
             Post(AudioEvent::NeedNext);
         }
@@ -443,6 +778,8 @@ struct Audio::Impl {
         next.clear();
         decoded.clear();
         position = duration = 0;
+        voiceAt = -1;
+        levelGain = 0;
         requestedNext = false;
         active = ReadableAudio(path);
         paused = active && startPaused;
@@ -462,6 +799,8 @@ struct Audio::Impl {
             return;
         }
         Send(Command::Play, QFileInfo(QString::fromStdWString(path)).absoluteFilePath(), paused, position);
+        if (!next.empty())
+            Send(Command::Next, QString::fromStdWString(next));
         if (paused)
             watchdog.stop();
         else
@@ -476,11 +815,10 @@ struct Audio::Impl {
         const qint64 start = end - frames;
         std::fill_n(stereo, frames * 2, 0.0f);
         int copied = 0;
-        for (const auto& [b, time] : decoded) {
+        for (const auto& [b, first] : decoded) {
             const auto format = b.format();
             if (format.sampleRate() != kRate || format.channelCount() < 1)
                 continue;
-            const qint64 first = (time * kRate + 500000) / 1000000;
             const qint64 from = std::max(first, start), to = std::min(first + b.frameCount(), end);
             const auto* data = b.constData<char>();
             for (qint64 i = from; i < to; ++i) {
@@ -526,11 +864,13 @@ bool Audio::Play(const std::wstring& path, bool startPaused)
 
 bool Audio::SetNext(const std::wstring& path)
 {
-    impl_->next.clear();
-    if (!path.empty() && !ReadableAudio(path))
-        return false;
-    impl_->next = path;
-    return true;
+    auto& d = *impl_;
+    const bool valid = path.empty() || ReadableAudio(path);
+    if (valid && path == d.next)
+        return true;
+    d.next = valid ? path : L"";
+    d.Send(Command::Next, QString::fromStdWString(d.next));
+    return valid;
 }
 
 void Audio::Pause()
@@ -582,16 +922,81 @@ void Audio::SetVolume(float level)
     impl_->volume = std::clamp(level, 0.f, 1.f);
     impl_->Send(Command::Volume, impl_->silent ? 0.f : impl_->volume);
 }
-void Audio::SetCrossfade(double) {}
-void Audio::SetLevelling(bool) {}
-void Audio::SetPreamp(float, bool) {}
-void Audio::SetDither(bool) {}
-void Audio::SetEqualizerShape(const std::array<float, kBands>&, const std::array<float, kBands>&, const std::array<int, kBands>&) {}
-bool Audio::LevelDb(double&, bool&) const { return false; }
-void Audio::ScanLibrary(std::vector<std::wstring>) {}
-bool Audio::Scanning() const { return false; }
-void Audio::SetLoudnessCache(const std::wstring&) {}
-void Audio::SetEqualizer(bool, const std::array<float, kBands>&) {}
+void Audio::SetCrossfade(double seconds)
+{
+    impl_->fade = std::clamp(seconds, 0.0, 12.0);
+    impl_->Send(Command::Fade, impl_->fade);
+}
+void Audio::SetLoudnessCache(const std::wstring& file) { cacheFile = QString::fromStdWString(file); }
+
+void Audio::ScanLibrary(std::vector<std::wstring> paths)
+{
+    QStringList songs;
+    for (const auto& path : paths)
+        songs.push_back(QString::fromStdWString(path));
+    impl_->scanning = !songs.empty() && !impl_->failed;
+    impl_->Send(Command::Scan, ++impl_->scanId, songs);
+}
+
+bool Audio::Scanning() const { return impl_->scanning; }
+
+bool Audio::LevelDb(double& db, bool& measuring) const
+{
+    if (!impl_->active || !impl_->effects.normalize)
+        return false;
+    measuring = impl_->levelGain <= 0;
+    db = measuring ? 0 : 20 * std::log10(impl_->levelGain);
+    return true;
+}
+
+bool Audio::PlayVoice(const std::wstring& path)
+{
+    if (!Playing() || !ReadableAudio(path))
+        return false;
+    impl_->voiceAt = 0;
+    impl_->Send(Command::Voice, ++impl_->voiceId, QString::fromStdWString(path));
+    return true;
+}
+void Audio::StopVoice()
+{
+    impl_->voiceAt = -1;
+    impl_->Send(Command::Voice, ++impl_->voiceId, QString());
+}
+bool Audio::VoicePlaying() const { return impl_->active && impl_->voiceAt >= 0; }
+double Audio::VoicePosition() const { return VoicePlaying() ? impl_->voiceAt : 0; }
+
+void Audio::SetLevelling(bool on)
+{
+    impl_->effects.normalize = on;
+    impl_->Configure();
+}
+void Audio::SetEqualizer(bool on, const std::array<float, kBands>& gains)
+{
+    impl_->effects.equalizer = on;
+    impl_->effects.gain = gains;
+    impl_->Configure();
+}
+void Audio::SetEqualizerShape(const std::array<float, kBands>& hz, const std::array<float, kBands>& q,
+                              const std::array<int, kBands>& types)
+{
+    for (int i = 0; i < kBands; ++i) {
+        impl_->effects.hz[i] = std::clamp(hz[i], 20.f, 20000.f);
+        impl_->effects.q[i] = std::clamp(q[i], 0.2f, 10.f);
+        impl_->effects.type[i] = std::clamp(types[i], 0, 2);
+    }
+    impl_->Configure();
+}
+void Audio::SetDither(bool on)
+{
+    impl_->effects.dither = on;
+    impl_->Configure();
+}
+void Audio::SetPreamp(float db, bool automatic)
+{
+    impl_->effects.preamp = std::clamp(db, -12.f, 12.f);
+    impl_->effects.automatic = automatic;
+    impl_->Configure();
+}
 void Audio::SetSpectrumDelay(int ms) { impl_->delay = std::clamp(ms, -100, 500); }
 int Audio::Waveform(float* stereo, int frames) const { return impl_->Samples(stereo, frames, 0); }
 

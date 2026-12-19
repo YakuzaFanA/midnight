@@ -82,5 +82,42 @@ class DatafileTest(unittest.TestCase):
             sleep.assert_not_called()
 
 
+class LockTest(unittest.TestCase):
+    def age(self, path, seconds):
+        old = __import__('time').time() - seconds
+        os.utime(path, (old, old))
+
+    def test_a_slow_writer_keeps_its_lock_past_the_stale_age(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = os.path.join(folder, 'x.lock')
+            with datafile.file_lock(lock) as first:
+                self.age(lock, 120)
+                with datafile.file_lock(lock, wait=0.1) as second:
+                    self.assertTrue(first)
+                    self.assertFalse(second)
+                self.assertTrue(os.path.exists(lock))
+
+    def test_a_lock_left_by_a_process_that_is_gone_is_taken(self):
+        import subprocess
+        import sys
+        done = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True, text=True)
+        with tempfile.TemporaryDirectory() as folder:
+            lock = os.path.join(folder, 'x.lock')
+            with open(lock, 'w', encoding='ascii') as f:
+                f.write(done.stdout.strip())
+            self.age(lock, 120)
+            with datafile.file_lock(lock, wait=0.1) as taken:
+                self.assertTrue(taken)
+
+    def test_a_very_old_lock_is_taken_even_from_a_running_process(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = os.path.join(folder, 'x.lock')
+            with open(lock, 'w', encoding='ascii') as f:
+                f.write(str(os.getpid()))
+            self.age(lock, datafile.LOCK_STALE_SECONDS * datafile.OWNER_GRACE + 10)
+            with datafile.file_lock(lock, wait=0.1) as taken:
+                self.assertTrue(taken)
+
+
 if __name__ == '__main__':
     unittest.main()

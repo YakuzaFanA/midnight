@@ -81,6 +81,7 @@ void LoadLibrary(View& view, const QDir& data)
     LoadLikesFile(DataPath(data, L"likes.txt"), likes);
     for (auto& path : likes)
         path = DataPath(data, path);
+    view.SetArtistInfoPath(DataPath(data, L"artists.tsv"));
     view.SetLikes(std::move(likes));
     view.SetSettings(settings);
 }

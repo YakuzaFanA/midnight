@@ -459,5 +459,37 @@ class Home(unittest.TestCase):
             self.assertEqual(browse, expected)
 
 
+class RemovedFolder(unittest.TestCase):
+    def test_removed_music_folder_leaves_every_mix(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tmp = folder.name
+        music = os.path.join(tmp, 'music')
+        os.makedirs(music)
+        store = Store(os.path.join(tmp, 'taste.db'))
+        self.addCleanup(store.close)
+        now = time.time()
+        for i in range(18):
+            path = os.path.join(music, f'song{i}.mp3')
+            open(path, 'wb').close()
+            store.upsert_track(path, title=f'T{i}', artist=f'Artist{i % 6}', genre='rock', duration=200, bpm=100 + i)
+            for k in range(6):
+                store.record_play(path, 200, 200, now - 3600 * (k * 5 + i))
+        plays = os.path.join(tmp, 'plays.jsonl')
+        with open(os.path.join(tmp, 'music_dirs.txt'), 'w', encoding='utf-8') as f:
+            f.write(music + '\n')
+        before = export.home_lists(store, plays, library.read_roots(tmp))
+        self.assertTrue(any(l['kind'] in ('daily', 'repeat') and l['tracks'] for l in before))
+        with open(os.path.join(tmp, 'music_dirs.txt'), 'w', encoding='utf-8') as f:
+            f.write('')   # the only folder removed, on the same day as the saved mixes
+        after = export.home_lists(store, plays, library.read_roots(tmp))
+        self.assertEqual({l['kind']: l['tracks'] for l in after if l['kind'] == 'library'}, {'library': []})
+        made = [l['name'] for l in after if l['kind'] not in ('library', 'recent') and l['tracks']]
+        self.assertEqual(made, [])
+        store.replace_auto_playlists('2000-01-01', [])   # and a fresh build next day has none either
+        after = export.home_lists(store, plays, library.read_roots(tmp))
+        self.assertEqual([l['name'] for l in after if l['kind'] not in ('library', 'recent') and l['tracks']], [])
+
+
 if __name__ == '__main__':
     unittest.main()

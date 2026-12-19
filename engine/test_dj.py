@@ -565,7 +565,11 @@ class Dj(unittest.TestCase):
         self._speak_to_file([])
         dj.fresh_set(s, self.dir.name, now=1_000_000_000, hour=21)
         order = export.current_dj_set(os.path.join(self.dir.name, dj.HOME_FILE))
-        made = dj.prefetch(s, self.dir.name, None, order[-3], speak=lambda t, o: open(o, 'wb').write(b'R') and o, hour=21)
+        def speak(text, out):
+            with open(out, 'wb') as f:   # closed at once: a left-open file warns and holds the name on Windows
+                f.write(b'R')
+            return out
+        made = dj.prefetch(s, self.dir.name, None, order[-3], speak=speak, hour=21)
         self.assertGreater(made, 0)
         self.assertIsNone(djcache.get(self.dir.name, order[0]))           # wrapped past the start: skipped
         self.assertIsNotNone(djcache.get(self.dir.name, order[2]))        # the first talking slot after the opening

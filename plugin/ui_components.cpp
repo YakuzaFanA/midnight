@@ -127,6 +127,33 @@ void Painter::Text(const std::wstring& text, float size, bool bold, Rgb color, R
     g.DrawString(text.c_str(), -1, &font, box, &format, &brush);
 }
 
+// "About the artist": the facts line, the intro, and where the intro is from
+float Painter::AboutHeight(const View::ArtistAbout& about, float width)
+{
+    float height = about.facts.empty() ? 0.0f : 22.0f;
+    if (!about.intro.empty()) {
+        Font font(&family, 13.0f, FontStyleRegular, UnitPixel);
+        StringFormat format(StringFormatFlagsLineLimit);
+        RectF box;
+        g.MeasureString(about.intro.c_str(), -1, &font, RectF(0, 0, width, 1000.0f), &format, &box);
+        height += std::ceil(box.Height) + 26.0f;
+    }
+    return height;
+}
+
+void Painter::AboutText(const View::ArtistAbout& about, float x, float top, float width)
+{
+    if (!about.facts.empty()) {
+        Text(about.facts, 13.0f, false, t.text, RectF(x, top, width, 18.0f));
+        top += 22.0f;
+    }
+    if (about.intro.empty())
+        return;
+    const float height = AboutHeight({L"", about.intro, L""}, width) - 26.0f;
+    TextWrap(about.intro, 13.0f, false, t.subtext, RectF(x, top, width, height + 2.0f));
+    Text(L"From " + about.source, 11.5f, false, t.subtext, RectF(x, top + height + 6.0f, width, 16.0f));
+}
+
 void Painter::TextWrap(const std::wstring& text, float size, bool bold, Rgb color, RectF box,
               StringAlignment align, StringAlignment line)
 {

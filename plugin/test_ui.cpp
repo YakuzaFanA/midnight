@@ -382,6 +382,24 @@ int main(int argc, char** argv)
     }
 
     {
+        // Half-second ticks see a 20 s song last at 19.6 s: played to its end, all 20 s count
+        HeardTime heard;
+        heard.Reset(0);
+        for (int i = 1; i <= 39; ++i)
+            heard.Tick(i * 0.5 + 0.1);
+        CHECK(heard.seconds() < 20.0);
+        heard.ReachedEnd(20.0);
+        CHECK(std::abs(heard.seconds() - 20.0) < 1e-9);
+        heard.ReachedEnd(20.0);
+        CHECK(std::abs(heard.seconds() - 20.0) < 1e-9);
+        HeardTime skipped;  // stopped 5 s before the end: nothing added
+        skipped.Reset(0);
+        skipped.Tick(1.0);
+        skipped.ReachedEnd(6.0);
+        CHECK(skipped.seconds() == 1.0);
+    }
+
+    {
         HeardTime heard;
         heard.Reset(0);
         for (int i = 1; i <= 10; ++i)
@@ -421,6 +439,22 @@ int main(int argc, char** argv)
         PlayLineWriter failed{{}, 0, FALSE};
         CHECK(!AppendPlayLine(&failed, "{}\n", PlayLineWriter::Write));
         CHECK(failed.bytes == "\n" && failed.calls == 2);
+    }
+
+    {
+        // A settings flag that cannot be written says so, so the switch can show what the engine will really do
+        const std::wstring flag = folder + L"\\flag-test";
+        CHECK(SetFlagFile(flag, true) && (GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES));
+        CHECK(SetFlagFile(flag, false) && !(GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES));
+        CHECK(SetFlagFile(flag, false));
+        CHECK(!SetFlagFile(folder + L"\\missing-folder\\no_online", true));
+    }
+    {
+        // A play's seconds reach scrobble.py with their fraction: 90.8 of 181 s is past half, 90 is not
+        CHECK(SecondsText(90.8) == L"90.800");
+        CHECK(SecondsText(30.0) == L"30.000");
+        CHECK(SecondsText(0.0405) == L"0.041");
+        CHECK(SecondsText(-1.0) == L"0.000");
     }
 
     {
@@ -621,6 +655,13 @@ int main(int argc, char** argv)
         CHECK(click(view.library_chip_rects()[2]));
         RenderPixels(view);
         CHECK(view.library_row_rects().size() == 3);
+        const std::wstring aboutPath = folder + L"\\artists.tsv";
+        CHECK(AtomicWriteBytes(aboutPath, "Some Artist\tGroup \xe2\x80\xa2 France\tA band that plays songs.\tDiscogs\nbad line\n"));
+        view.SetArtistInfoPath(aboutPath);
+        CHECK(view.AboutArtist(L"Some Artist") && view.AboutArtist(L"Some Artist")->intro == L"A band that plays songs.");
+        CHECK(!view.AboutArtist(L"Nobody"));
+        view.OpenArtistPage(L"Some Artist");
+        Render(view, folder + L"\\artist_about.png");
         view.OpenArtistPage(L"Some Artist [Note]");
         PlaylistItem artist;
         CHECK(view.ResolvePlaylist(View::kArtistList, &artist) == &artist);
@@ -4008,7 +4049,8 @@ int main(int argc, char** argv)
             CHECK(!IsRectEmpty(&vr));
             CHECK(sv.Click((vr.left + vr.right) / 2, (vr.top + vr.bottom) / 2, &a));
             CHECK(a.type == Action::ToggleVisualizer && !sv.settings().visualizer);
-            Render(sv, folder + L"\settings_own_visualizer.png");
+            Render(sv, folder + L"\\settings_own_visualizer.png");
+            CHECK(GetFileAttributesW((folder + L"\\settings_own_visualizer.png").c_str()) != INVALID_FILE_ATTRIBUTES);
             vr = sv.setting_visualizer_rect();
             CHECK(sv.Click((vr.left + vr.right) / 2, (vr.top + vr.bottom) / 2, &a) && sv.settings().visualizer);
             // The sync slider moves the bars earlier or later in 10 ms steps, from -60 to +120

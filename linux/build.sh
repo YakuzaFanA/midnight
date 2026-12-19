@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ ! -f linux/bass/bassmix.h || ! -f linux/bass/libbassmix.so || ! -f linux/bass/bassmix.txt ]]; then
+    echo 'Missing BASSmix. Copy bassmix.h, x86_64/libbassmix.so and bassmix.txt from https://www.un4seen.com/files/bassmix24-linux.zip into linux/bass/.' >&2
+    exit 1
+fi
 
 out=linux/out
 sdk=${AIMP_SDK_CPP:-vendor/aimp-sdk/Sources/Cpp}
@@ -39,7 +43,7 @@ sources=("${ui[@]}" album_names.cpp ui_files.cpp ui_host.cpp plugin.cpp discord_
 for src in "${sources[@]}" ui_view.h ui_host.h host_api.h ui_internal.h ui_painter.h ui_icons.h launch.h; do
     sed 's/\r$//' "plugin/$src" > "$out/$src"
 done
-for src in player.cpp main.cpp; do
+for src in player.cpp main.cpp loudness.h; do
     sed 's/\r$//' "app/$src" > "$out/$src"
 done
 for changes in linux/*.patch; do
@@ -56,6 +60,6 @@ printf '%s\n' "${files[@]}" | xargs -P "$(nproc)" -I{} sh -c '
     -I"$out" -Ilinux -Ilinux/bass -Iapp -Iplugin -I"$sdk" "${flags[@]}"
 objects=("${files[@]##*/}")
 objects=("${objects[@]/#/$out/}")
-c++ -pthread "${objects[@]/%/.o}" -o "$out/midnight" "${libs[@]}" -Llinux/bass -lbass \
+c++ -pthread "${objects[@]/%/.o}" -o "$out/midnight" "${libs[@]}" -Llinux/bass -lbass -lbassmix \
     -Wl,-rpath,'$ORIGIN' -Wl,-rpath,/usr/lib/midnight
 cp linux/bass/libbass*.so "$out/"

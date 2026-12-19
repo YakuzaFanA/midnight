@@ -7,6 +7,8 @@ import re
 import time
 from collections import Counter, defaultdict
 
+import library
+
 HALF_LIFE_DAYS = 15            # Long-term affinity decay half-life in days.
 SHORT_TERM_HOURS = 24          # Recent window in hours boosted so today's taste stands out.
 SHORT_TERM_BOOST = 0.5         # Extra recency multiplier at age 0, decaying linearly over 24 hours.
@@ -791,8 +793,10 @@ class Taste:
         # Game rips (the Ocarina of Time folders) stay in Your songs but out of every made list: moods, Daily Mixes, DJ
         path = getattr(store, 'path', ':memory:')
         real = bool(path and path != ':memory:')   # the user's library (tests use made-up paths in memory)
+        # a removed music folder takes its songs out of every made list, as it does out of Your songs
+        roots = library.read_roots(os.path.dirname(path)) if real else ()
         self.tracks = [t for t in store.tracks() if not is_game_rip(t) and not is_stem(t)
-                       and (not real or on_disk(t['id']))]
+                       and (not real or (on_disk(t['id']) and library.in_roots(t['id'], roots)))]
         if path and path != ':memory:':
             attach_feelings(self.tracks, os.path.dirname(path))
         now = time.time() if now is None else now

@@ -42,6 +42,7 @@ FLUSH_LOCK = 'scrobble_flush.lock'
 
 TIMEOUT = 10
 MAX_PLAYED_THRESHOLD = 240.0
+MIN_PLAYED_SECONDS = 30.0   # the player sends no play shorter than this
 RATE_GAP = 1.0
 MAX_RATE_WAIT = 5.0
 MAX_QUEUE = 500
@@ -275,7 +276,8 @@ def get_status(data_dir):
 
 
 def counts_as_listen(played, duration, skipped=False):
-    """Counts after half the track's length or 4 minutes; skips never count."""
+    """Counts after half the track's length or 4 minutes, and never under 30 seconds (as Midnight sends no shorter
+    play); skips never count."""
     if skipped:
         return False
     if not _is_number(played) or played <= 0:
@@ -284,7 +286,7 @@ def counts_as_listen(played, duration, skipped=False):
         threshold = min(duration / 2.0, MAX_PLAYED_THRESHOLD)
     else:
         threshold = MAX_PLAYED_THRESHOLD
-    return played >= threshold
+    return played >= max(threshold, MIN_PLAYED_SECONDS)
 
 
 def _build_track_metadata(track):

@@ -1,0 +1,78 @@
+--- a/plugin/ui_settings.cpp
++++ b/plugin/ui_settings.cpp
+@@ -28,7 +28,7 @@
+             const RECT& r = setting_color_rects_[0];
+             const double dx = x - (r.left + r.right) / 2.0, dy = y - (r.top + r.bottom) / 2.0;
+             color_hsv_[0] = std::fmod(std::atan2(dy, dx) * 180 / 3.14159265358979 + 360, 360.0);
+-            color_hsv_[1] = std::min(1.0, std::hypot(dx, dy) / std::max(1L, (r.right - r.left) / 2));
++            color_hsv_[1] = std::min(1.0, std::hypot(dx, dy) / std::max(1, (r.right - r.left) / 2));
+         } else {
+             color_hsv_[2] = SliderFraction(x, setting_color_rects_[1]);
+         }
+@@ -83,7 +83,7 @@
+ double View::EqDb(int y) const
+ {
+     const RECT& graph = setting_eq_graph_rect_;
+-    const double up = (double)(graph.bottom - y) / std::max(1L, graph.bottom - graph.top);
++    const double up = (double)(graph.bottom - y) / std::max(1, graph.bottom - graph.top);
+     return std::max(0.0, std::min(1.0, up)) * 24.0 - 12.0;
+ }
+ 
+@@ -498,7 +498,7 @@
+                          v.settings_.levelling, effects,
+                          View::Nav::ToggleLevelling, {Action::ChangeSound}, panelW);
+         v.setting_dither_rect_ = SettingToggleRow(
+-            L"Dither", L"Exclusive mode on 16 or 24-bit, only when the sound was changed", v.settings_.dither, true,
++            L"Dither", L"Add 24-bit dither to processed audio before shared output", v.settings_.dither, true,
+             View::Nav::ToggleDither, {Action::ChangeSound}, panelW);
+         SettingsSectionLabel(L"Equalizer");
+         v.setting_equalizer_rect_ = SettingToggleRow(
+@@ -508,16 +508,6 @@
+         return;
+     }
+     SettingsSectionLabel(L"Playback");
+-    if (v.settings_.ownPlayer) {
+-        const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
+-        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
+-            exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
+-            L"You will not be able to hear anything else with this on";
+-        v.setting_exclusive_rect_ = SettingToggleRow(
+-            L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
+-            View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
+-            v.settings_.exclusiveAvailable && !exclusiveFallback);
+-    }
+     v.setting_crossfade_rect_ = SettingToggleRow(
+         L"Crossfade", effects ? L"Blend tracks smoothly when switching songs" : L"Paused in exclusive mode",
+         v.settings_.crossfade, effects,
+@@ -623,9 +613,6 @@
+              RectF(card.X + 16.0f, card.Y + 32.0f, panelW - 140.0f, 18.0f), StringAlignmentNear, StringAlignmentCenter);
+         ActionPill(L"Change", card.GetRight() - 100.0f, card.Y + 14.0f, 84.0f, 32.0f, View::Nav::ToggleConnectPanel, {});
+         y += 78;
+-        SettingsSectionLabel(L"System");
+-        SettingToggleRow(L"Start with Windows", L"Open Midnight when you sign in", v.settings_.startWithWindows, true,
+-                         View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
+     }
+     y += 10;
+     ScrobbleSection(panelW);
+--- a/plugin/ui_home.cpp
++++ b/plugin/ui_home.cpp
+@@ -60,8 +60,6 @@
+         const float addW = 104.0f;
+         v.home_add_rect_ = ActionPill(v.scanning ? L"Scanning..." : L"Add music", (float)(x0 + cw) - addW, (float)y + 1.0f, addW,
+                                       30.0f, View::Nav::HomeAddMenu, {});
+-        v.phone_sync_btn_rect_ = ActionPill(L"Sync phone", (float)(x0 + cw) - addW - 108.0f, (float)y + 1.0f, 100.0f, 30.0f,
+-                                            View::Nav::OpenPhoneSync, {});
+         y += 48;
+     }
+ 
+--- a/plugin/ui_library.cpp
++++ b/plugin/ui_library.cpp
+@@ -435,7 +435,7 @@
+ const View::ArtistAbout* View::AboutArtist(const std::wstring& artist)
+ {
+     std::error_code missing;
+-    const auto written = std::filesystem::last_write_time(std::filesystem::path(artist_info_path_), missing);
++    const auto written = std::filesystem::last_write_time(std::filesystem::path(Utf8(artist_info_path_)), missing);
+     const long long stamp = missing ? 0 : (long long)written.time_since_epoch().count();
+     if (stamp != artist_about_stamp_) {
+         artist_about_stamp_ = stamp;

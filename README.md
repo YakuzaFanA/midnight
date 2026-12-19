@@ -10,6 +10,7 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 - Daily Mixes, mood mixes, On Repeat, Discover and Smart Shuffle, made from what you play, skip and like.
 - Full-screen synced lyrics, from tags, `.lrc` files or LRCLIB.
 - A visualizer page that moves with the music.
+- An "About the artist" card with a few facts and a short introduction.
 - Sound settings on Windows: ReplayGain volume levelling, a preamp, a parametric equalizer, a limiter and dither.
 - Your own accent and background colors from a color wheel (Windows).
 - A listening stats page (week, month, year, all time) and optional scrobbling to ListenBrainz.
@@ -45,9 +46,9 @@ It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux 
 
 Everything runs on your PC, and your library, plays and likes stay there. Midnight has no accounts, ads or tracking.
 
-- **Online lookups** are off by default. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB and Wikipedia. With lookups off, it makes no network requests of its own.
+- **Online lookups** are off by default. When you turn them on, Midnight sends only an artist, album or song title (and the song's length for lyrics) to iTunes, MusicBrainz and the Cover Art Archive, LRCLIB, Wikipedia, Wikidata and Discogs. For the artist page it may also read the artist's own website, as listed on MusicBrainz. With lookups off, it makes no network requests of its own.
 - **ListenBrainz scrobbling** is off until you paste your own token in Settings. Then each play (artist, song, album and when you listened) goes to ListenBrainz. It also stops when online lookups are off.
-- **Discord Rich Presence** is on by default and only does something while the Discord app is running. It tells Discord's app the song, artist, progress and cover so your profile can show what you're playing. Turn it off in Settings.
+- **Discord Rich Presence** is off by default. When on, it only does something while the Discord app is running. It tells Discord's app the song, artist, progress and cover so your profile can show what you're playing. Turn it on or off in Settings.
 
 ## How it works
 

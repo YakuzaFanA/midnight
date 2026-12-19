@@ -24,6 +24,15 @@ class Roots(unittest.TestCase):
                 f.write(f'# my songs\n\n{music}\n{os.path.join(folder, "missing")}\n')
             self.assertEqual(library.read_roots(folder), [music])
 
+    def test_a_folder_list_saved_with_a_bom_keeps_its_first_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = os.path.join(folder, 'a'), os.path.join(folder, 'b')
+            os.mkdir(first)
+            os.mkdir(second)
+            with open(os.path.join(folder, library.ROOTS_FILE), 'w', encoding='utf-8-sig') as f:
+                f.write(f'{first}\n{second}\n')
+            self.assertEqual(library.read_roots(folder), [first, second])
+
     def test_songs_added_one_by_one_count_even_outside_the_folders(self):
         with tempfile.TemporaryDirectory() as folder:
             music, other = os.path.join(folder, 'music'), os.path.join(folder, 'other')
@@ -115,6 +124,33 @@ class Scan(unittest.TestCase):
         self.store.upsert_track(path, title='Played already', bpm=120)
         self.assertEqual(library.scan(self.store, [self.dir.name], self.fake), 0)
         self.assertEqual((self.store.tracks()[0]['title'], self.store.tracks()[0]['bpm']), ('Played already', 120))
+
+    def test_a_changed_or_replaced_file_is_read_again(self):
+        self.touch('a.flac')
+        path = os.path.join(self.dir.name, 'a.flac')
+        library.scan(self.store, [self.dir.name], lambda p: {'duration': 100.0, 'title': 'Old'})
+        self.assertEqual(library.scan(self.store, [self.dir.name], lambda p: {'duration': 200.0, 'title': 'New'}), 0)
+        with open(path, 'wb') as f:
+            f.write(b'retagged')
+        os.utime(path, ns=(os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 2_000_000_000))
+        self.assertEqual(library.scan(self.store, [self.dir.name], lambda p: {'duration': 200.0, 'title': 'New'}), 1)
+        self.assertEqual((self.store.tracks()[0]['title'], self.store.tracks()[0]['duration']), ('New', 200.0))
+
+    def test_a_song_liked_before_its_first_scan_still_gets_its_tags(self):
+        self.touch('a.flac')
+        path = os.path.join(self.dir.name, 'a.flac')
+        self.store.upsert_track(path, rating=5.0)
+        self.assertEqual(library.scan(self.store, [self.dir.name], lambda p: {'duration': 180.0, 'title': 'Real'}), 1)
+        row = self.store.tracks()[0]
+        self.assertEqual((row['title'], row['duration'], row['rating']), ('Real', 180.0, 5.0))
+
+    def test_songs_known_before_stamps_are_not_all_read_again(self):
+        self.touch('a.flac')
+        self.store.upsert_track(os.path.join(self.dir.name, 'a.flac'), title='Known', duration=100.0)
+        calls = []
+        library.scan(self.store, [self.dir.name], lambda p: calls.append(p) or self.fake(p))
+        library.scan(self.store, [self.dir.name], lambda p: calls.append(p) or self.fake(p))
+        self.assertEqual(calls, [])
 
 
 @unittest.skipUnless(FFMPEG and library.find_probe(), 'ffmpeg and ffprobe not found')

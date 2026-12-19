@@ -112,6 +112,12 @@ class Scan(unittest.TestCase):
         self.assertEqual(bpm.scan(self.store, self.analyzer(100)), {})
         self.assertEqual(self.calls, [])
 
+    def test_songs_with_no_tempo_count_toward_the_limit(self):
+        for name in 'abcd':
+            self.file(name + '.flac')
+        bpm.scan(self.store, self.analyzer(None), limit=2)
+        self.assertEqual(len(self.calls), 2)
+
     def test_limit(self):
         for name in 'abc':
             self.file(name + '.flac')

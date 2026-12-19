@@ -221,8 +221,14 @@ def find(data_dir, track, fetch=lrclib, probe=embedded, now=None):
     now = time.time() if now is None else now
     misses_path = os.path.join(folder_of(data_dir), MISSES)
     misses = read_json(misses_path)
-    if path in misses and now - misses[path] < RETRY_DAYS * 86400:
-        return None
+    missed = misses.get(path)
+    if isinstance(missed, (int, float)) and not isinstance(missed, bool) and now - missed < RETRY_DAYS * 86400:
+        try:
+            changed = os.path.getmtime(path) > missed   # words may have been put in the file since: read them, ask no one
+        except OSError:
+            changed = False
+        text = probe(path) if changed else None
+        return save(data_dir, path, text) if text and fits_duration(text, track.get('duration')) else None
     duration = track.get('duration')
     text = probe(path)
     if not fits_duration(text, duration):

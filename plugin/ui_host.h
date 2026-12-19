@@ -45,8 +45,6 @@ private:
     bool SavePlaylists();
     bool QuestionOpen();
     void StepSpectrum();
-    void DrawVisuals();
-    void CloseVisuals();
     void StartPhoneSync();
     void CheckPhoneSync();
     void StopPhoneSync();
@@ -200,11 +198,6 @@ private:
     ULONGLONG spectrumTick_ = 0;
     bool animFast_ = false;  // a screen transition is running, so the timer ticks at 60 Hz
     bool spectrumLive_ = false;  // the visualizer's bars are moving
-    // midnight_visuals.dll (projectM), loaded the first time the Visualizer page shows
-    void* visuals_ = nullptr;
-    bool visualsTried_ = false;
-    int (*visualsFrame_)(void*, const float*, int, int, int, unsigned int*) = nullptr;
-    void (*visualsDestroy_)(void*) = nullptr;
     HANDLE phoneProcess_ = nullptr, phoneInput_ = nullptr, phoneOutput_ = nullptr;  // the engine's phone sync server
     std::string phoneText_;      // what it has printed
     ULONGLONG phoneTick_ = 0;

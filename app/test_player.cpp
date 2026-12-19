@@ -2,6 +2,7 @@
 #include "bundle.h"
 #include "data_dir.h"
 #include "player.h"
+#include "media_controls.h"
 
 #include <cstdio>
 #include <random>
@@ -567,6 +568,51 @@ int main()
         CHECK(events.size() >= 2 &&
               events[0] == midnight::PlayerEvent::StreamStartSubtrack &&
               events[1] == midnight::PlayerEvent::StateChanged);
+    }
+    {
+        // Tags or a cover read after the song started still reach Windows' media card
+        TrackItem early;
+        early.path = L"C:\\Music\\a.flac";
+        early.title = L"a";
+        TrackItem late = early;
+        late.title = L"Real title";
+        CHECK(media_controls::CardKey(early) != media_controls::CardKey(late));
+        late = early;
+        late.art = L"C:\\art\\a.jpg";
+        CHECK(media_controls::CardKey(early) != media_controls::CardKey(late));
+        CHECK(media_controls::CardKey(early) == media_controls::CardKey(TrackItem(early)));
+    }
+    {
+        // Taking out the playing song, then one before it: Next still plays the song that came after it
+        FreshStart(dir);
+        Player p(dir);
+        Playlist* list = Fill(p, L"Removed", {L"A", L"B", L"C", L"D"});
+        PlayIndex(p, list, 1);
+        list->RemoveAt(1);
+        list->RemoveAt(0);
+        p.Next();
+        CHECK(g_playing == L"C");
+    }
+    {
+        // The queue comes back after a restart, ahead of the rest of the list
+        FreshStart(dir);
+        {
+            Player p(dir);
+            Playlist* list = Fill(p, L"Queued", {L"A", L"B", L"C"});
+            PlayIndex(p, list, 0);
+            Queue(p, list, L"Q", false);
+            Queue(p, list, L"B", false);  // a song that is in the list twice: the queued copy comes back
+            p.Save();
+        }
+        Player p(dir);
+        CHECK(p.Queue().items.size() == 2);
+        p.TogglePlay();
+        p.Next();
+        CHECK(g_playing == L"Q");
+        p.Next();
+        CHECK(g_playing == L"B" && p.current()->index == 2);
+        p.Next();
+        CHECK(g_playing == L"B" && p.current()->index == 3);
     }
     DeleteFileW((dir + L"\\app_state.tsv").c_str());
     RemoveDirectoryW(dir.c_str());

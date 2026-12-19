@@ -13,6 +13,7 @@
 #include <cstring>
 
 constexpr auto PixelFormat32bppPARGB = QImage::Format_ARGB32_Premultiplied;
+constexpr auto PixelFormat32bppARGB = QImage::Format_ARGB32;
 constexpr auto PixelFormat32bppRGB = QImage::Format_RGB32;
 
 namespace Gdiplus {
@@ -111,6 +112,11 @@ public:
     }
     Bitmap(INT w, INT h, INT stride, QImage::Format format, BYTE* scan0)
     {
+        // The colour wheel supplies read-only pixels. The other buffers are render targets.
+        if (format == PixelFormat32bppARGB) {
+            pixels = QImage(static_cast<const BYTE*>(scan0), w, h, stride, format);
+            return;
+        }
         pixels = QImage(w, h, format);
         pixels.fill(Qt::transparent);
         target = scan0;

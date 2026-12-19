@@ -290,6 +290,22 @@ class Scan(unittest.TestCase):
         self.assertEqual(store.tracks()[0]['art'], 'a.jpg')
 
 
+class BatchLimit(unittest.TestCase):
+    def test_songs_without_a_picture_count_toward_the_batch_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store()
+            self.addCleanup(store.close)
+            for i in range(6):
+                song = os.path.join(folder, f'{i}.flac')
+                open(song, 'wb').close()
+                store.upsert_track(song)
+            calls = []
+            art.scan(store, os.path.join(folder, 'art'), extract=lambda song, cache: calls.append(song), limit=2)
+            self.assertEqual(len(calls), 2)
+            art.scan(store, os.path.join(folder, 'art'), extract=lambda song, cache: calls.append(song), limit=10)
+            self.assertEqual(len(set(calls)), 6)
+
+
 @unittest.skipUnless(FFMPEG, 'ffmpeg not found')
 class ParallelScan(unittest.TestCase):
     """The first scan of a big library was one ffmpeg after another: songs are now extracted several at a time."""

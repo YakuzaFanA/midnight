@@ -82,6 +82,27 @@ class LyricsTest(unittest.TestCase):
         with open(file, encoding='utf-8') as f:
             self.assertIn('some words', f.read())
 
+    def test_words_put_in_the_file_after_a_miss_are_found_at_once_even_offline(self):
+        song = os.path.join(self.dir, 'x.flac')
+        open(song, 'wb').close()
+        os.utime(song, (500.0, 500.0))
+        track = {'id': song, 'artist': 'A', 'title': 'Hello', 'duration': 100}
+        self.assertIsNone(lyrics.find(self.dir, track, fetch=lambda *a: None, probe=lambda p: None, now=1000.0))
+        words = '[00:01.00] Hello hello\n[00:30.00] Hello world\n[01:20.00] end'
+        self.assertIsNone(lyrics.find(self.dir, track, fetch=None, probe=lambda p: words, now=2000.0))   # file unchanged
+        os.utime(song, (3000.0, 3000.0))   # the words were put in the file after the miss
+        file = lyrics.find(self.dir, track, fetch=lambda *a: self.fail('asked online'), probe=lambda p: words, now=4000.0)
+        self.assertIsNotNone(file)
+        with open(file, encoding='utf-8') as f:
+            self.assertIn('Hello world', f.read())
+
+    def test_a_damaged_miss_date_does_not_stop_the_lookup(self):
+        track = {'id': r'C:\Music\x.flac', 'artist': 'A', 'title': 'Hello', 'duration': 100}
+        os.makedirs(os.path.join(self.dir, 'lyrics'), exist_ok=True)
+        lyrics.write_json(os.path.join(self.dir, 'lyrics', lyrics.MISSES), {track['id']: '2024-01-01'})
+        words = '[00:01.00] Hello hello\n[00:30.00] Hello world\n[01:20.00] end'
+        self.assertIsNotNone(lyrics.find(self.dir, track, fetch=None, probe=lambda p: words, now=2000.0))
+
     def test_a_miss_is_remembered_and_retried_after_a_month(self):
         track = {'id': r'C:\Music\x.flac', 'artist': 'A', 'title': 'B'}
         calls = []

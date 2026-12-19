@@ -191,6 +191,10 @@ bool Playlist::RemoveAt(int index)
     items.erase(items.begin() + index);
     Reindex();
     item->owner = nullptr;
+    // the playing song, already taken out, keeps its place so Next carries on there: songs before it move it up
+    auto& playing = player->current_;
+    if (playing && playing != item && !playing->owner && player->playing_ == this && index < playing->index)
+        --playing->index;
     player->queue_.Remove(item);  // a song that left its playlist is not in the queue either
     player->ScheduleRefresh();
     return true;
@@ -803,6 +807,9 @@ void Player::Save()
             << "\nposition\t" << Position() << "\n";
         for (const auto& item : list->items)
             out << "song\t" << item->order << '\t' << Utf8(item->path) << "\n";
+        for (const auto& item : queue_.items)  // by place in the list: the same song can be in it twice
+            if (item->owner == list)
+                out << "queued\t" << item->index << "\n";
     }
     AtomicWriteBytes(dir_ + L"\\app_state.tsv", out.str());
 }
@@ -813,6 +820,7 @@ void Player::Load()
     std::string line;
     Playlist* list = nullptr;
     int index = -1;
+    std::vector<int> queued;
     while (std::getline(in, line)) {
         size_t tab = line.find('\t');
         if (tab == std::string::npos)
@@ -879,6 +887,8 @@ void Player::Load()
             list->shuffled = number != 0;
         else if (name == "index")
             index = (int)number;
+        else if (name == "queued")
+            queued.push_back((int)number);
         else if (name == "position")
             restoredPosition_ = std::max(0.0, number);
         else if (name == "song" && list) {
@@ -893,5 +903,8 @@ void Player::Load()
         playing_ = list;
         current_ = list->items[index];
         restored_ = true;
+        for (int place : queued)
+            if (place >= 0 && place < (int)list->items.size() && place != index)
+                queue_.items.push_back(list->items[place]);
     }
 }

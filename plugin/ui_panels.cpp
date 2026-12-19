@@ -119,7 +119,9 @@ void Painter::NowPlayingPanel()
 
     // "About the artist" card
     if (!v.now_.artist.empty()) {
-        RECT aboutRc = Rc((float)panel.left + pad, (REAL)ny, innerW, 88.0f);
+        const View::ArtistAbout* about = v.AboutArtist(v.now_.artist);
+        const float introH = about ? AboutHeight(*about, innerW - 28.0f) : 0.0f;
+        RECT aboutRc = Rc((float)panel.left + pad, (REAL)ny, innerW, 88.0f + introH);
         RectF aboutF = F(aboutRc);
         bool abHover = Hover(aboutRc);
         Fill(aboutF, abHover ? Mix(t.surface2, t.text, 0.06) : t.surface2, 8.0f);
@@ -133,12 +135,14 @@ void Painter::NowPlayingPanel()
                                      : std::to_wstring(artistTracks) + L" songs in your library";
         Text(countLine, 13.0f, false, t.subtext,
              RectF(aboutF.X + 14.0f, aboutF.Y + 58.0f, innerW - 28.0f, 18.0f));
+        if (about)
+            AboutText(*about, aboutF.X + 14.0f, aboutF.Y + 84.0f, innerW - 28.0f);
         RECT abClipped{};
         if (IntersectRect(&abClipped, &aboutRc, &bodyArea)) {
             v.now_view_about_rect_ = abClipped;
             AddHit(abClipped, true, View::Nav::OpenArtist, {Action::None, -1, -1, -1, v.now_.artist}, false);
         }
-        ny += 100;
+        ny += 100 + (int)introH;
     }
 
     // "Next in queue" card

@@ -357,6 +357,15 @@ void Painter::DrawPlaylist(const PlaylistItem& list, int listIndex)
         afterActionY = std::max(afterActionY, (int)by + 50);
     }
     y = afterActionY;
+    if (const View::ArtistAbout* about = isArtist ? v.AboutArtist(v.current_artist_) : nullptr) {
+        const float textW = std::min(680.0f, (float)cw) - 32.0f;
+        const float textH = AboutHeight(*about, textW);
+        RectF card((REAL)x0, (REAL)y, textW + 32.0f, textH + 46.0f);
+        Fill(card, t.surface2, 8.0f);
+        Text(L"About the artist", 13.0f, true, t.subtext, RectF(card.X + 16.0f, card.Y + 12.0f, textW, 18.0f));
+        AboutText(*about, card.X + 16.0f, card.Y + 36.0f, textW);
+        y += (int)card.Height + 16;
+    }
     if (isUser)
         v.track_row_rects_.assign(list.tracks.size(), RECT{});
 

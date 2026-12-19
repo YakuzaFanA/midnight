@@ -96,13 +96,14 @@ def scan(store, analyze=estimate_file, limit=None):
     """Fills in the tempo of tracks that have none. Each track is tried once. Returns {track_id: bpm}."""
     if analyze is estimate_file and not find_ffmpeg():
         return {}
-    found = {}
+    found, tried = {}, 0
     for track in store.tracks():
-        if limit is not None and len(found) >= limit:
+        if limit is not None and tried >= limit:   # songs with no tempo count too, or a run could decode the whole library
             break
         key = TRIED_PREFIX + track['id']
         if track.get('bpm') or store.get_meta(key) or not os.path.exists(track['id']):
             continue
+        tried += 1
         bpm = analyze(track['id'])
         store.set_meta(key, 1)
         if bpm:

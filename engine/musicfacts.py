@@ -42,9 +42,10 @@ class FetchError(Exception):
 def _get(url, timeout=20):
     """GET with a polite pause and a retry when the service is busy. Returns None on 404, raises FetchError on failure."""
     last_error = None
+    asked = 0   # how long the service said to wait
     for wait in (0, 4, 10):
         if wait:
-            time.sleep(wait)
+            time.sleep(max(wait, asked))
         try:
             request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -57,6 +58,8 @@ def _get(url, timeout=20):
             if error.code not in (429, 503):
                 raise FetchError(f'HTTP {error.code}') from error
             last_error = error
+            after = (error.headers or {}).get('Retry-After') or ''
+            asked = min(int(after), 60) if after.isdigit() else 0
         except (OSError, ValueError, http.client.HTTPException) as error:
             raise FetchError(error) from error
     raise FetchError(last_error) from last_error
@@ -71,17 +74,28 @@ def _quote(text):
     return text.replace('\\', ' ').replace('"', ' ')
 
 
-def lookup_artist(name, get=_mb):
-    """MusicBrainz facts about an artist (matched by name or alias), or {} when not found."""
-    found = (get('artist', query=f'artist:"{_quote(name)}" OR alias:"{_quote(name)}"', limit=3) or {}).get('artists')
-    if not found or (found[0].get('score') or 0) < 95:
+def lookup_artist(name, get=_mb, titles=()):
+    """MusicBrainz facts about an artist (matched by name or alias), or {} when not found. When several artists share
+    the name, the one that recorded one of these titles is taken, and none when that can't be told."""
+    found = (get('artist', query=f'artist:"{_quote(name)}" OR alias:"{_quote(name)}"', limit=5) or {}).get('artists')
+    same = [a for a in found or () if key(a.get('name')) == key(name) and (a.get('score') or 0) >= 70]
+    if titles and len(same) > 1:
+        best = next((a for a in same for title in titles[:2] if lookup_year(a['id'], title, get)), None)
+    else:
+        best = found[0] if found and (found[0].get('score') or 0) >= 95 else None
+    if not best:
         return {}
-    data = get('artist/' + found[0]['id']) or {}
+    data = get('artist/' + best['id'], inc='url-rels') or {}
+    links = {}
+    for link in data.get('relations') or ():
+        if not link.get('ended'):
+            links.setdefault(link.get('type'), (link.get('url') or {}).get('resource'))
     span = data.get('life-span') or {}
     return {k: v for k, v in {
-        'mbid': found[0]['id'], 'type': data.get('type'), 'area': (data.get('area') or {}).get('name'),
+        'mbid': best['id'], 'type': data.get('type'), 'area': (data.get('area') or {}).get('name'),
         'begin_area': (data.get('begin-area') or {}).get('name'), 'begin': (span.get('begin') or '')[:4],
-        'ended': bool(span.get('ended')),
+        'ended': bool(span.get('ended')), 'homepage': links.get('official homepage'),
+        'wikidata': links.get('wikidata'), 'discogs': links.get('discogs'),
     }.items() if v}
 
 

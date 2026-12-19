@@ -178,13 +178,13 @@ def scan(store, cache_dir, extract=extract_art, limit=None):
     can_extract = extract is not extract_art or bpm.find_ffmpeg()
     if extract is extract_art and can_extract:
         _prefetch(store, cache_dir, limit)
-    found, folders = {}, {}
+    found, folders, checked = {}, {}, 0
     for track in store.tracks():
         song, old = track['id'], track.get('art')
         name = os.path.basename(old or '')
         from_folder = name.startswith(FOLDER_PREFIX)
         # Existing folder covers can become wrong even when this run's discovery batch is full.
-        if not from_folder and (not can_extract or (limit is not None and len(found) >= limit)):
+        if not from_folder and (not can_extract or (limit is not None and checked >= limit)):   # songs with no picture count too
             continue
         try:
             version = cache_name(song) if os.path.isfile(song) else None
@@ -196,6 +196,7 @@ def scan(store, cache_dir, extract=extract_art, limit=None):
         tried = store.get_meta(key)
         fallback = not old or from_folder or name.startswith(WEB_PREFIX)
         check_embedded = can_extract and version is not None and tried != version and (bool(tried) or fallback)
+        checked += check_embedded
         image = extract(song, cache_dir) if check_embedded else None
         if not image and fallback and version:
             image = folder_thumbnail(store, song, cache_dir, folders)

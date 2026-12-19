@@ -1,5 +1,8 @@
 import json
+import math
 import os
+
+from ingest import storable
 
 OFFSET_KEY = 'likes_offset'
 
@@ -38,9 +41,11 @@ def ingest(store, path):
                 event = json.loads(line)
                 track_id = event['path']
                 raw_rating = event['rating']
-                if not isinstance(track_id, str) or not track_id:
+                if not isinstance(track_id, str) or not track_id or not storable(track_id):
                     continue
                 rating = None if raw_rating is None or float(raw_rating) <= 0 else float(raw_rating)
+                if rating is not None and not math.isfinite(rating):
+                    continue
             except (ValueError, KeyError, TypeError, OverflowError):
                 continue
             store.upsert_track(track_id, rating=rating)
