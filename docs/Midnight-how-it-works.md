@@ -50,7 +50,7 @@ A few extra rules:
 
 ## The mixes it makes
 
-- **Mood mixes** hold up to 40 songs. They aim for 40% favorites and 20% exploring. If few artists fit, they can relax the 3-song artist limit.
+- **Mood mixes** hold up to 40 songs. They aim for 40% favorites and 20% exploring. They never take more than 2 songs from one artist, so a mood with few artists makes a shorter mix.
 - **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. They aim for 60% songs you've barely played. They get rebuilt when the date changes.
 - **On Repeat** ranks the positive plays from the last 30 days. Full listens count for more than partial ones.
 - **Repeat Rewind** ranks songs you played a lot more than 30 days ago, and leaves out anything already in On Repeat.

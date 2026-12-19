@@ -263,7 +263,7 @@ class AutoLists(unittest.TestCase):
         by_id = {t['id']: t for t in s.tracks()}
         artists = [by_id[tid]['artist'] for tid in mix]
         for art in set(artists):
-            self.assertLessEqual(artists.count(art), 3, f'{art} exceeded 3-song mood cap')
+            self.assertLessEqual(artists.count(art), 2, f'{art} exceeded 2-song mood cap')
         fav_count = sum(1 for tid in mix if tid.startswith(('heavy', 'fav')))
         disc_count = sum(1 for tid in mix if tid.startswith('disc'))
         self.assertGreaterEqual(fav_count, round(len(mix) * 0.4))

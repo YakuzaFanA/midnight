@@ -14,7 +14,7 @@ PLAY_CAP = 5.0                 # Symmetric cap on decayed play sum so likes outr
 RATING_WEIGHT = 4.0            # Weight per star above/below 3 so 5-star likes weigh most.
 LIKE_BONUS = 0.25              # Direct score bonus for 5-star likes not in skip cooldown.
 STREAM_SECONDS = 30            # Minimum listened seconds before a play stops counting as a skip.
-STRICT_CAP_ARTISTS = 5        # Artists a mood needs before its mix keeps the artist cap strictly.
+STRICT_CAP_ARTISTS = 5        # Artists a list needs before it keeps the artist cap strictly.
 BROWSE_GAP = 40               # Short plays starting this close together are browsing, not judging each song.
 BROWSE_SKIP_FACTOR = 0.25     # A skip made while browsing counts this much of a deliberate skip.
 EARLY_SKIP_SECONDS = 10        # Threshold below which a skip counts as an early skip.
@@ -39,7 +39,8 @@ EXPLORE_RATIO = 0.2            # Fraction of every generated list reserved for e
 EXPLORE_MAX_PLAYS = 1          # Play-count ceiling for exploration candidates.
 DAILY_EXPLORE_RATIO = 0.6      # A Daily Mix gives this much of itself to songs barely played (as on Android).
 FAV_RATIO = 0.4                # Minimum share of a mood mix reserved for liked or often-played songs.
-MOOD_ARTIST_CAP = 3            # Maximum tracks from a single artist in a mood mix when enough artists exist.
+MOOD_ARTIST_CAP = 3            # Maximum tracks from a single artist in Discover when enough artists exist.
+MOOD_MIX_CAP = 2               # Maximum tracks from a single artist in a mood mix; the mix runs short instead.
 ARTIST_WINDOW = 4              # Minimum span preventing an artist twice within 4 songs.
 ARTIST_CAP_RATIO = 0.2         # Maximum fraction (20%) of a list from a single artist.
 ARTIST_REPEAT_PENALTY = 0.2    # Penalty scaled by share of an artist's budget used so picks stay evenly spaced.
@@ -917,7 +918,7 @@ class Taste:
         return total
 
     def generate(self, mood, size, rng=None, hour=None, skip=None):
-        """A cohesive mood mix: songs in the mood, max 3 per artist once enough artists fit, ~40% liked/often-played."""
+        """A cohesive mood mix: songs in the mood, never more than 2 per artist, ~40% liked/often-played."""
         pool = dedupe_tracks([t for t in self.tracks if in_mood(t, mood) and not (skip and skip(t))], self.play_counts)
         genre_weights = Counter()
         for t in pool:
@@ -934,14 +935,9 @@ class Taste:
             if bonus:
                 extra[t['id']] = bonus
 
-        keys = Counter(spread_key(t) for t in pool)
-        top = max(keys.values(), default=0)
-        # Strict with enough artists, or when one artist or rip owns most of a big pool (it would fill the whole mix);
-        # a tiny library still fills its mixes
-        strict = len(keys) >= STRICT_CAP_ARTISTS or (len(pool) > size and top > len(pool) / 2)
         return self.pick(
-            pool, size, rng, hour=hour, strict_cap=strict,
-            artist_cap=MOOD_ARTIST_CAP, reserve_favs=True, extra_scores=extra,
+            pool, size, rng, hour=hour, strict_cap=True,
+            artist_cap=MOOD_MIX_CAP, reserve_favs=True, extra_scores=extra,
         )
 
     def pick(self, candidates, size, rng=None, hour=None, reserve_explore=True, strict_cap=False,

@@ -444,7 +444,8 @@ class Generate(unittest.TestCase):
 
     def test_only_tracks_of_the_mood(self):
         ids = taste.Taste(self.store, NOW).generate('calm', 10, random.Random(1))
-        self.assertEqual(set(ids), {'a1', 'a2', 'a3', 'b1', 'c1'})
+        self.assertEqual(len(ids), 4)  # two of Mira Vale's three
+        self.assertLessEqual(set(ids), {'a1', 'a2', 'a3', 'b1', 'c1'})
 
     def test_loved_tracks_come_first(self):
         for _ in range(4):
@@ -452,12 +453,20 @@ class Generate(unittest.TestCase):
         self.store.record_play('a1', 3, 200, NOW)
         ids = taste.Taste(self.store, NOW).generate('calm', 10, random.Random(1))
         self.assertEqual(ids[0], 'b1')
-        self.assertEqual(ids[-1], 'a1')
+        self.assertNotIn('a1', ids)  # the skipped song is the one left out
 
-    def test_artist_cap_spreads_artists_but_still_fills_the_playlist(self):
+    def test_artist_cap_spreads_artists_and_leaves_the_mix_short(self):
         taste_ = taste.Taste(self.store, NOW)
         self.assertEqual(len({i[0] for i in taste_.generate('calm', 3, random.Random(1))}), 3)
-        self.assertEqual(len(taste_.generate('calm', 5, random.Random(1))), 5)
+        self.assertEqual(len(taste_.generate('calm', 5, random.Random(1))), 4)
+
+    def test_mood_mix_keeps_two_songs_an_artist_even_when_few_artists_fit(self):
+        for i in range(12):
+            self.store.upsert_track(f'z{i}', title=f'Z {i}', artist='Zed' if i < 6 else 'Yak', genre='ambient', bpm=70)
+        t = taste.Taste(self.store, NOW)
+        artists = {x['id']: x['artist'] for x in t.tracks}
+        picked = [artists[i] for i in t.generate('calm', 40, random.Random(1))]
+        self.assertEqual(max(picked.count(a) for a in picked), 2)
 
     def test_tracks_without_an_artist_are_not_capped_together(self):
         for i in range(10):
@@ -480,7 +489,7 @@ class Generate(unittest.TestCase):
         s = Store()
         self.addCleanup(s.close)
         for i in range(20):
-            s.upsert_track(f'fav{i}', title=f'Fav {i}', artist=f'FavArt{i % 10}', genre='ambient', bpm=72, duration=200)
+            s.upsert_track(f'fav{i}', title=f'Fav {i}', artist=f'FavArt{i}', genre='ambient', bpm=72, duration=200)
             for j in range(3):
                 s.record_play(f'fav{i}', 200, 200, NOW - j * 10)
         for i in range(8):
@@ -523,7 +532,7 @@ class Generate(unittest.TestCase):
         self.assertEqual(taste.bpm_transition_penalty(None, 120), 0.0)
         self.assertGreater(taste.bpm_transition_penalty(70, 150), taste.bpm_transition_penalty(70, 80))
 
-    def test_mood_generate_caps_artist_at_three_keeps_favorites_and_smooth_genres(self):
+    def test_mood_generate_caps_artist_at_two_keeps_favorites_and_smooth_genres(self):
         s = Store()
         self.addCleanup(s.close)
         for i in range(10):
@@ -543,9 +552,9 @@ class Generate(unittest.TestCase):
         self.assertEqual(len(ids), 40)
         by_id = {tr['id']: tr for tr in t.tracks}
         artists = [by_id[i]['artist'].split(';')[0] for i in ids]
-        self.assertLessEqual(artists.count('StarArtist'), 3)
+        self.assertLessEqual(artists.count('StarArtist'), 2)
         for a in set(artists):
-            self.assertLessEqual(artists.count(a), 3)
+            self.assertLessEqual(artists.count(a), 2)
         favs = sum(1 for i in ids if i.startswith(('star', 'fav')))
         exps = sum(1 for i in ids if i.startswith('exp'))
         self.assertGreaterEqual(favs, round(40 * 0.4))
