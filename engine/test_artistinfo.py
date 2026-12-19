@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 
 import artistinfo
@@ -107,6 +108,30 @@ class ArtistInfo(unittest.TestCase):
                 '3': {'title': 'Toto', 'extract': 'Toto may refer to: a band.'}}}}
         self.assertEqual(artistinfo.intros(['Korn', 'Cults', 'Toto', 'Nobody'], get), {'Korn': 'Korn is an American band.'})
         self.assertEqual(len(asked), 1)
+
+    def test_a_site_that_drips_bytes_is_given_up_on(self):
+        class Drip:
+            def read1(self, n):
+                time.sleep(0.02)
+                return b'x'
+        start = time.time()
+        self.assertEqual(len(artistinfo.read_page(Drip(), seconds=0.2)) < 50, True)
+        self.assertLess(time.time() - start, 2)
+
+    def test_a_good_quick_intro_is_not_wiped_by_an_empty_full_lookup(self):
+        def get(url):
+            if 'prop=extracts' in url and 'exlimit' in url:
+                return {'query': {'pages': {'1': {'title': 'Daft Punk', 'extract': 'Daft Punk were a French electronic duo.'}}}}
+            return {}
+        with tempfile.TemporaryDirectory() as folder:
+            artistinfo.fill(folder, [{'id': '1', 'artist': 'Daft Punk'}], mb=lambda path, **q: {}, web=get, site=lambda u: '')
+            with open(os.path.join(folder, 'artists.tsv'), encoding='utf-8') as f:
+                self.assertIn('French electronic duo', f.read())
+
+    def test_websites_are_only_read_over_https(self):
+        self.assertEqual(artistinfo.secure('http://example.com/a'), 'https://example.com/a')
+        self.assertFalse(artistinfo.public('http://93.184.216.34/'))
+        self.assertTrue(artistinfo.public('https://93.184.216.34/'))
 
 
 if __name__ == '__main__':

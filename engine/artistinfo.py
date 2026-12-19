@@ -82,7 +82,7 @@ def public(url):
     """True for a web address on the public internet. Anyone can edit the links in MusicBrainz, so one must never
     reach this PC or the home network."""
     parts = urllib.parse.urlsplit(url or '')
-    if parts.scheme not in ('http', 'https') or not parts.hostname:
+    if parts.scheme != 'https' or not parts.hostname:
         return False
     try:
         found = socket.getaddrinfo(parts.hostname, None)
@@ -115,8 +115,25 @@ def description(page):
     return text if len(text) >= 60 else ''
 
 
+def secure(url):
+    """The same address over HTTPS: MusicBrainz still lists many sites as http."""
+    return re.sub(r'^http://', 'https://', url or '', flags=re.I)
+
+
+def read_page(response, seconds=15, limit=300_000):
+    """Up to limit bytes, giving up after seconds in all: the socket's own timeout restarts with every byte."""
+    raw, end = b'', time.monotonic() + seconds
+    while len(raw) < limit and time.monotonic() < end:
+        chunk = response.read1(16384)
+        if not chunk:
+            break
+        raw += chunk
+    return raw
+
+
 def website(url):
     """The artist's website's description, or ''. A dead or odd site is just no answer."""
+    url = secure(url)
     if not public(url):
         return ''
     try:
@@ -124,7 +141,7 @@ def website(url):
         with urllib.request.build_opener(_PublicRedirects).open(request, timeout=15) as response:
             if 'html' not in (response.headers.get('content-type') or ''):
                 return ''
-            raw = response.read(300_000)
+            raw = read_page(response)
             return description(raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace'))
     except Exception:  # anything a stranger's server can throw
         return ''
@@ -207,6 +224,8 @@ def fill(data_dir, tracks, mb=musicfacts._mb, web=musicfacts._get, site=website,
                 failed += 1
                 continue
             failed = 0   # only failures in a row mean a service is down
+            if not info.get('bio') and (data.get(key) or {}).get('bio'):   # keep what the quick pass found
+                info['bio'], info['source'] = data[key]['bio'], data[key]['source']
             data[key] = dict(info, checked=now)
             saved += 1
             write_json(os.path.join(data_dir, FILE), data)
