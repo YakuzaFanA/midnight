@@ -51,11 +51,13 @@ A few extra rules:
 ## The mixes it makes
 
 - **Mood mixes** hold up to 40 songs. They aim for 40% favorites and 20% exploring. If few artists fit, they can relax the 3-song artist limit.
-- **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. They get rebuilt when the date changes.
+- **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. They aim for 60% songs you've barely played. They get rebuilt when the date changes.
 - **On Repeat** ranks the positive plays from the last 30 days. Full listens count for more than partial ones.
 - **Repeat Rewind** ranks songs you played a lot more than 30 days ago, and leaves out anything already in On Repeat.
 - **Discover** starts with songs you haven't played by artists or genres you like. If it needs more, it adds songs you played once more than 30 days ago in genres you like.
 - **DJ** picks up to 30 songs: 40% favorites, 30% fitting the time of day and 30% discovery.
+
+In a library of 300 songs or more, a song (or another copy of it) is in only one of these mixes, not counting DJ. On Repeat and Repeat Rewind pick first, then the Daily Mixes, the mood mixes and Discover, so some mood mixes come out shorter. In a smaller library only the Daily Mixes avoid each other's songs.
 
 ## Smart Shuffle
 
@@ -75,13 +77,27 @@ The arrows icon in the playback bar, next to the volume slider, is **Open Mini-P
 
 ## Exclusive mode
 
-**Exclusive mode** is Windows only and off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
+**Exclusive mode** is Windows only and off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling, the preamp and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
 
 Some devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
 
+## Sound settings
+
+Windows only, under **Settings**, then **DSP**:
+
+- **Normalize volume** plays songs at the same level using ReplayGain.
+- **Preamp** turns everything up or down. **Auto-Preamp** turns it down by the equalizer's biggest boost so nothing clips.
+- **Equalizer** is parametric: drag the points on the curve or add your own, up to 20.
+- A limiter catches anything that would clip.
+- **Dither** applies in exclusive mode on 16 or 24-bit devices, only when the sound was changed.
+
+## Colors
+
+Windows only. Under **Settings**, then **General**, pick your own accent and background on a color wheel. **Reset** goes back to the default.
+
 ## Folder covers
 
-If every song in a folder has the same album tag, Midnight can use `cover.jpg`, `cover.png`, `folder.jpg` or `folder.png` as the cover. Art embedded in a song wins over that. With Online lookups on, it can also look up missing covers on the web.
+If every song in a folder has the same album tag, Midnight can use `cover.jpg`, `cover.png`, `folder.jpg` or `folder.png` as the cover. Art embedded in a song wins over that. With Online lookups on, it can also look up missing covers on the web. If the album finds nothing (common with compilations), it tries the song title.
 
 ## Phone sync
 

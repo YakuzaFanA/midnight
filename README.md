@@ -10,6 +10,8 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 - Daily Mixes, mood mixes, On Repeat, Discover and Smart Shuffle, made from what you play, skip and like.
 - Full-screen synced lyrics, from tags, `.lrc` files or LRCLIB.
 - A visualizer page that moves with the music.
+- Sound settings on Windows: ReplayGain volume levelling, a preamp, a parametric equalizer, a limiter and dither.
+- Your own accent and background colors from a color wheel (Windows).
 - A listening stats page (week, month, year, all time) and optional scrobbling to ListenBrainz.
 - Discord Rich Presence, which shows what you're playing (a setting turns it off).
 - A small always-on-top mini-player.
@@ -27,7 +29,7 @@ Honestly, it first started as an AIMP plugin to just get that Spotify look and f
 
 ## Download
 
-Midnight 1.0.1 is on the [releases page](../../releases/latest).
+Midnight 1.0.2 is on the [releases page](../../releases/latest).
 
 **Windows:** get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
 
@@ -37,7 +39,7 @@ Midnight 1.0.1 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.1-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output don't work on Linux yet. The release notes list everything.
+It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync, crossfade, gapless playback, the equalizer, volume levelling and exclusive output don't work on Linux yet. The new sound settings and colors in 1.0.2 are Windows only, and the Linux `.deb` is still the 1.0.1 build. The release notes list everything.
 
 ## Privacy
 

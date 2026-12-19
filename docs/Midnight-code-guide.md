@@ -21,6 +21,8 @@ Midnight is a music player in two parts: the app (C++) and a Python engine that 
 
 **Audio** (`app/audio.cpp`): plays through BASS. Shared output is the normal path. Exclusive mode is tried first when it is turned on; if the device refuses the format, it falls back to shared and writes why into `exclusive.log` in the data folder. Every Audio method runs on the UI thread; BASS's own threads only post messages back to it.
 
+**Sound processing:** `app/loudness.h` reads ReplayGain tags and keeps measured results. `app/audio_band.h` holds the equalizer filters, shared so the drawn curve matches what plays.
+
 **Player** (`app/player.*`): the playlist, queue, shuffle and repeat. It remembers its state between runs in `app_state.tsv`.
 
 **Screen**

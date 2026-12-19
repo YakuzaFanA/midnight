@@ -15,7 +15,7 @@ A dark blue-grey room lit calmly without decorative highlights or glow halos. Ne
 
 ## Palette
 
-Two cores plus one accent (R-29). Neutrals do not count.
+Two cores plus one accent (R-29). Neutrals do not count. These are the defaults: since 1.0.2 the listener can pick their own accent and background in Settings.
 
 | Role | Name | Hex | Used for |
 |---|---|---|---|
@@ -112,7 +112,7 @@ List and search views show concise factual empty states using real counts and li
 
 `theme.json` keys map to this direction like so:
 
-`bg` = Ink, `surface` = Night slate, `surface2` = Dusk, `text` = Bone, `subtext` = Mist, `accent` = Ember, `accentText` = Soot. Radius default 10 in JSON config; panel surfaces render at 8px. Core 2 (Harbor teal `#3E7C86`) and the cover set are fixed by the design, not by the picker.
+`bg` = Ink, `surface` = Night slate, `surface2` = Dusk, `text` = Bone, `subtext` = Mist, `accent` = Ember, `accentText` = Soot. Radius default 10 in JSON config; panel surfaces render at 8px. Core 2 (Harbor teal `#3E7C86`) and the cover set are fixed by the design, not by the color wheel.
 
 ## DJ screen
 
