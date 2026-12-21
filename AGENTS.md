@@ -33,7 +33,7 @@ If a task seems to need one of these, stop and ask. Only the maintainer edits th
 | `installer/` | Builds the Setup exe and the portable zip (`pack.py`) |
 | `docs/` | How it works |
 
-The Android app is not in this repo. It shares the Python engine, so keep `engine/` working for Linux and Android, and keep `rust/` matching it.
+The Android app is not in this repo. It is written in Kotlin and does not use `engine/`. Linux and the DJ do, so keep it working and keep `rust/` matching it.
 
 ## Build and test
 
