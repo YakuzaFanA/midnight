@@ -1,6 +1,6 @@
 # Midnight: how the code works
 
-Midnight is a music player in two parts: the app (C++) and an engine that learns your taste. The engine is Rust on Windows and Python on Linux. `linux/` holds an early Linux port of the app. The phone app is not in this repo; the engine only holds the phone sync side.
+Midnight is a music player in two parts: the app (C++) and an engine that learns your taste. The engine is Rust on Windows and Python on Linux. `linux/` holds an early Linux port of the app. The phone app is not in this repo. The engine has the PC side of phone sync.
 
 ## Folders
 
@@ -16,13 +16,13 @@ Midnight is a music player in two parts: the app (C++) and an engine that learns
 
 ## The desktop app
 
-**It began as a plugin for another player.** That plugin layer is gone: `app/player.*` now gives `plugin/ui_host.cpp` the player, playlists and queue directly (through `plugin/host_api.h`).
+Midnight began as a plugin for another player. I removed that layer, so `app/player.*` now gives `plugin/ui_host.cpp` the player, playlists and queue directly (through `plugin/host_api.h`).
 
 **Window** (`app/main.cpp`): one window with one canvas that fills it. It also handles start with Windows, single-instance (a second launch finds the first window), and the media keys (`media_controls.cpp`).
 
-**Audio** (`app/audio.cpp`): plays through BASS. Shared output is the normal path. Exclusive mode is tried first when it is turned on; if the device refuses the format, it falls back to shared and writes why into `exclusive.log` in the data folder. Every Audio method runs on the UI thread; BASS's own threads only post messages back to it.
+**Audio** (`app/audio.cpp`): plays through BASS. Shared output is the normal path. With exclusive mode on, Midnight tries it first. If the device refuses the format, Midnight falls back to shared and writes why into `exclusive.log` in the data folder. Every Audio method runs on the UI thread. BASS's own threads only post messages back to it.
 
-**Sound processing:** `app/loudness.h` reads ReplayGain tags and keeps measured results. `app/audio_band.h` holds the equalizer filters, shared so the drawn curve matches what plays.
+**Sound processing:** `app/loudness.h` reads ReplayGain tags and keeps measured results. `app/audio_band.h` holds the equalizer filters, which the screen also uses, so the drawn curve matches what plays.
 
 **Player** (`app/player.*`): the playlist, queue, shuffle and repeat. It remembers its state between runs in `app_state.tsv`.
 
@@ -31,7 +31,7 @@ Midnight is a music player in two parts: the app (C++) and an engine that learns
 Midnight draws the interface with GDI+. Start in `plugin/ui_view.cpp` for frame layout and `plugin/ui_view.h` for state.
 - One `View` class holds all state: current page, scroll, selection, open panels.
 - One `Painter` struct draws a frame. `Paint()` clears hit lists, lays out the panels, then draws top bar, sidebar, main page and bottom bar.
-- Everything clickable is added with `AddHit(rect, ...)` while drawing. A click walks the hit list from the top and runs the matching `Nav` action. Because the hits are made while painting, what you see is exactly what you can click.
+- While drawing, the painter adds everything clickable with `AddHit(rect, ...)`. A click walks the hit list from the top and runs the matching `Nav` action. Because painting makes the hits, what you see is what you can click.
 - `Go(page, ...)` in `ui_navigation.cpp` changes page and keeps back/forward history.
 - Motion is plain fades and slides (`kPageAnimMs`, ease-out). With animations off, nothing animates.
 - The font is Figtree, loaded from `app/fonts`.
@@ -52,7 +52,7 @@ The app, player tests, UI tests and stress tests share the list of view sources 
 
 **Glue** (`plugin/ui_host.cpp`): turns clicks into actions (play, queue, save), starts the engine jobs, reads the data files, and paints the visualizer picture straight to the window from a timer. `launch_rust.h` runs the engine jobs inside the app. Without the DLL, the app starts them as hidden Python processes.
 
-**Files** (`plugin/ui_files.cpp`): playlists, likes, music folders and lyric offsets. New files are written next to the old one and swapped in, so a power cut leaves one whole copy.
+**Files** (`plugin/ui_files.cpp`): playlists, likes, music folders and lyric offsets. Midnight writes each new file next to the old one and then swaps it in, so a power cut leaves one whole copy.
 
 **Tests:**
 - `plugin\build.bat` builds the plugin and `test_ui.exe`. `test_ui` draws pages to PNGs and checks clicks, navigation and animation with a fake clock.
@@ -72,7 +72,7 @@ The app starts `engine/sync.py` in the background. One run does this, in order:
 4. `export` writes `home.tsv`, the file the screen reads (playlists and tracks).
 5. If online lookups are on: `lyrics`, `covers` and `feelings` run slowly in the background.
 
-Everything is stored in `taste.db` (`store.py`) and in small files in the data folder.
+The engine keeps its data in `taste.db` (`store.py`) and in small files in the data folder.
 
 **Taste** (`taste.py`, `autolists.py`): scores each song from how much you listened, how recently, skips and likes. It builds the 13 moods, Daily Mixes and Smart Shuffle. Mood fit also looks at tempo and at what the lyrics are about. Smart Shuffle spreads artists, avoids big tempo and genre jumps, and drops songs you keep skipping.
 
@@ -80,11 +80,11 @@ Everything is stored in `taste.db` (`store.py`) and in small files in the data f
 
 **Covers** (`covers.py`, `art.py`): embedded art, then folder art, then web covers (iTunes, MusicBrainz). Web covers also feed the Discord status.
 
-**Phone sync** (`phone_sync.py`): a short-lived server on your home network. The phone types a code once; later syncs just work. It stops after too many wrong codes.
+**Phone sync** (`phone_sync.py`): a short-lived server on your home network. You type a code on the phone once, and later syncs skip it. It stops after too many wrong codes.
 
-**DJ** (`dj.py`, `djlines.py`, `djfacts.py`, `musicfacts.py`, `djcache.py`, `voice_base.py` and the voice servers): picks a song order, writes a short line from true facts (your plays, release year, tempo), and speaks it with a local voice. Lines are prepared ahead of time so the DJ never waits. Nothing is made up: a line only uses a fact that is in the data.
+**DJ** (`dj.py`, `djlines.py`, `djfacts.py`, `musicfacts.py`, `djcache.py`, `voice_base.py` and the voice servers): picks a song order, writes a short line from true facts (your plays, release year, tempo), and speaks it with a local voice. It prepares lines ahead of time so playback does not wait for them. A line only uses facts from your data. The Windows download does not include the DJ yet.
 
-**Privacy rule:** only artist, album, song title (and length for lyrics) ever leave the PC, only to iTunes, MusicBrainz, LRCLIB and Wikipedia. With online lookups off, no network request is made.
+**Privacy rule:** online lookups send only an artist, album or song title (plus the length for lyrics) to iTunes, MusicBrainz, the Cover Art Archive, LRCLIB, Wikipedia, Wikidata and Discogs. For the artist page, Midnight may also read the artist's own website. With lookups off, it makes no network request of its own. ListenBrainz scrobbling is separate and off until you add your token.
 
 ## Data folder
 
@@ -103,8 +103,8 @@ Everything is stored in `taste.db` (`store.py`) and in small files in the data f
 ## Building and shipping
 
 - `app\build.bat` builds `Midnight.exe` and copies the BASS DLLs and fonts next to it.
-- `installer\pack.py <version>` builds `Midnight-Portable.zip` and `MidnightSetup.exe`, and checks that no personal data is inside.
+- `installer\pack.py <version>` builds the engine DLL, `Midnight-Portable.zip` and `MidnightSetup.exe`, and checks that no personal data is inside. In the download, the DLLs and FFmpeg sit in `bin\` and the licenses in `licenses\`.
 
 ## Rules the code follows
 
-Written in `DESIGN.md` and the project's working rules: no neon or glow, no AI art (icons come from open sets), plain motion, saved files stay readable by older builds, and a change is done only when it has been run and seen working.
+`DESIGN.md` and the project's working rules set these: no neon or glow, no AI art (icons come from open sets), plain motion, saved files stay readable by older builds, and a change is done only after someone has run it and seen it work.

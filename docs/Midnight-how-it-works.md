@@ -1,12 +1,12 @@
 # How Midnight works
 
-This is the plain version of what's going on under the hood. Everything here runs on your PC. Nothing gets sent anywhere unless you turn on online lookups.
+Here is how Midnight scores songs and builds mixes. Everything here runs on your PC. Nothing gets sent anywhere unless you turn on online lookups.
 
 ## What it's built with
 
 - The Windows app is C++ with Win32 and GDI+ for the screen, and BASS for the audio.
 - The Linux version uses the same screen code on top of Qt 6, and BASS for the audio too. It plays through BASS in a separate process, so a stuck sound server can't freeze the window.
-- A Python engine keeps your library and play history in a local SQLite file.
+- The engine keeps your library and play history in a local SQLite file. It is written in Rust on Windows and Python on Linux.
 - The recommendations are just scoring rules that run on your computer. There's no model deciding what you hear.
 
 ## How it learns what you like
@@ -23,7 +23,7 @@ It ignores plays under 2 seconds. For everything else, how long you listened set
 A few extra rules:
 
 - If a play has no duration (unknown or zero), it scores 0. For songs under 30 seconds, a skip means you stopped before the end.
-- If you skip a song within 40 seconds of the next or previous play, and both plays were under 30 seconds, the skip only counts a quarter. That's usually you flipping through songs, not saying you hate one.
+- If you skip a song within 40 seconds of the next or previous play, and both plays were under 30 seconds, the skip only counts a quarter. That usually means you are flipping through songs.
 - Plays fade over time. The weight of a play halves every 15 days. The first 24 hours get a boost that starts at 50% and drops to zero.
 - If you fully listen to a song and your last full listen of it was within 7 days, it gets 50% extra weight. A full listen is a +1.0 play from the table.
 - If a song caught your eye while you were browsing, it gets 50% extra weight, as long as it scored positive and started within 40 seconds of your last browsing play. Midnight can tell from the playback timing.
@@ -65,7 +65,7 @@ Smart Shuffle adds a suggestion after every third song in a playlist, as long as
 
 A pick needs an artist, genre or mood in common with the playlist. It gets +100 for a heart, +40 for showing up in a list named or subtitled like On Repeat or Favorites, +12 for a shared artist, +8 per shared genre and +4 for a shared mood. It also gets +0.5 for each list it appears in, up to five. Your library and DJ lists don't count toward that last bonus.
 
-## Little things it does
+## Other behavior
 
 - When it orders a mix, it spreads artists out and tries to avoid big jumps in tempo and genre.
 - If the same song shows up more than once, made lists pick one copy. They prefer the liked copy, then the most played one, then FLAC.
@@ -117,4 +117,4 @@ Click the microphone icon next to the playback controls for full-screen lyrics. 
 
 ## DJ voice
 
-The DJ introduces the first song, then talks every two or three songs in its set. By default it picks lines from a local bank, and it can use your listening history and song facts. A separate local voice setup records the lines before playback. If a line's audio is missing, the DJ just skips that intro. The installer and the portable download leave the DJ off on first run, and they don't include the local voice setup.
+The DJ introduces the first song, then talks every two or three songs in its set. By default it picks lines from a local bank, and it can use your listening history and song facts. A separate local voice setup records the lines before playback. If a line's audio is missing, the DJ just skips that intro. The Windows downloads do not include the DJ yet. Its code is in the repo.
