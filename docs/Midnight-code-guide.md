@@ -1,6 +1,6 @@
 # Midnight: how the code works
 
-Midnight is a music player in two parts: the app (C++) and a Python engine that learns your taste. It runs on Windows, and `linux/` holds an early Linux port of the same app. The phone app is not in this repo; the engine only holds the phone sync side.
+Midnight is a music player in two parts: the app (C++) and an engine that learns your taste. The engine is Rust on Windows and Python on Linux. `linux/` holds an early Linux port of the app. The phone app is not in this repo; the engine only holds the phone sync side.
 
 ## Folders
 
@@ -8,7 +8,8 @@ Midnight is a music player in two parts: the app (C++) and a Python engine that 
 |---|---|
 | `app/` | The standalone Windows app: window, audio, playlist and player state |
 | `plugin/` | The screen (`ui_view.h` and the sources in `ui_sources.bat`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
-| `engine/` | Python: taste scoring, mixes, lyrics, covers, tempo, phone sync, DJ voice |
+| `rust/` | The Windows engine, built as `midnight_taste.dll`. See `rust/README.md` |
+| `engine/` | The same engine in Python, used on Linux, plus the DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
 | `linux/` | The Linux port. It reuses `app/` and `plugin/` through small patch files and adds its own window (`win_window.cpp`, Qt 6), audio (`audio.cpp` and `bassio.cpp`, BASS in a child process), and `package.sh`, which builds the `.deb`. See `linux/NOTES.md` |
 | `vendor/` | Third-party libraries (BASS audio). Never edited in place |
@@ -49,7 +50,7 @@ The app, player tests, UI tests and stress tests share the list of view sources 
 | Lyrics, DJ, smart shuffle and visualizer | `ui_lyrics.cpp`, `ui_dj.cpp`, `ui_shuffle.cpp`, `ui_visualizer.cpp` |
 | Settings, listening stats and phone sync | `ui_settings.cpp`, `ui_stats.cpp`, `ui_phone_sync.cpp` |
 
-**Glue** (`plugin/ui_host.cpp`): turns clicks into actions (play, queue, save), starts the Python engine as hidden background processes, reads the data files, and paints the visualizer picture straight to the window from a timer.
+**Glue** (`plugin/ui_host.cpp`): turns clicks into actions (play, queue, save), starts the engine jobs, reads the data files, and paints the visualizer picture straight to the window from a timer. `launch_rust.h` runs the engine jobs inside the app. Without the DLL, the app starts them as hidden Python processes.
 
 **Files** (`plugin/ui_files.cpp`): playlists, likes, music folders and lyric offsets. New files are written next to the old one and swapped in, so a power cut leaves one whole copy.
 
@@ -59,7 +60,9 @@ The app, player tests, UI tests and stress tests share the list of view sources 
 - `app\test_audio.bat` tests the audio layer. On Linux, `midnight --test-audio [file]` does the same, and `linux/build.sh` builds the port.
 - `installer\test_pack.py` checks the packaging.
 
-## The engine (Python)
+## The engine
+
+This section names the Python files. Windows runs the Rust file of the same name in `rust/src/`. Linux, and a Windows build without the DLL, run the Python.
 
 The app starts `engine/sync.py` in the background. One run does this, in order:
 
