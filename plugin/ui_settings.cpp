@@ -494,7 +494,7 @@ void Painter::SettingsPage()
     if (dsp) {
         SettingsSectionLabel(L"Volume");
         SettingToggleRow(L"Normalize volume",
-                         effects ? L"Makes sure all songs play at the same volume" : L"Paused in exclusive mode",
+                         effects ? L"Plays every song at the same volume" : L"Paused in exclusive mode",
                          v.settings_.levelling, effects,
                          View::Nav::ToggleLevelling, {Action::ChangeSound}, panelW);
         v.setting_dither_rect_ = SettingToggleRow(
@@ -512,14 +512,14 @@ void Painter::SettingsPage()
         const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
         const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
             exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
-            L"You will not be able to hear anything else with this on";
+            L"Other apps are silent while this is on";
         v.setting_exclusive_rect_ = SettingToggleRow(
             L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
             View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
             v.settings_.exclusiveAvailable && !exclusiveFallback);
     }
     v.setting_crossfade_rect_ = SettingToggleRow(
-        L"Crossfade", effects ? L"Blend tracks smoothly when switching songs" : L"Paused in exclusive mode",
+        L"Crossfade", effects ? L"Fades one song into the next" : L"Paused in exclusive mode",
         v.settings_.crossfade, effects,
         View::Nav::ToggleCrossfade, {Action::ToggleCrossfade}, panelW);
     if (v.settings_.ownPlayer) {
@@ -548,13 +548,13 @@ void Painter::SettingsPage()
     v.setting_dj_rect_ = {};
     if (v.settings_.dj)
         v.setting_dj_rect_ = SettingToggleRow(
-            L"Midnight DJ", v.dj_.ready ? L"Voice intros and curated sets" : L"Loading DJ assets...", v.dj_.enabled,
+            L"Midnight DJ", v.dj_.ready ? L"A voice introduces songs and picks sets" : L"Loading the DJ...", v.dj_.enabled,
             v.dj_.ready, View::Nav::ToggleDj, {Action::ToggleDj}, panelW);
     v.setting_animations_rect_ = SettingToggleRow(
         L"Animations", L"Fade and slide transitions between screens", v.settings_.animations, true,
         View::Nav::ToggleAnimations, {Action::ToggleAnimations}, panelW);
     v.setting_discord_rect_ = SettingToggleRow(
-        L"Discord status", L"Share current song activity in Discord", v.settings_.discord, true,
+        L"Discord status", L"Show the current song on Discord", v.settings_.discord, true,
         View::Nav::ToggleDiscord, {Action::ToggleDiscord}, panelW);
     if (v.settings_.ownPlayer)
         v.setting_visualizer_rect_ = SettingToggleRow(

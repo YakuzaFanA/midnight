@@ -1,11 +1,12 @@
 --- a/app/main.cpp
 +++ b/app/main.cpp
-@@ -1,13 +1,9 @@
+@@ -1,14 +1,9 @@
 -// Midnight as its own Windows app: the window and host services for the Midnight UI.
 -#include "bundle.h"
 -#include "data_dir.h"
 +#include "win_window.h"
  #include "host_api.h"
+-#include "launch.h"
  #include "media_controls.h"
  #include "player.h"
  
@@ -15,7 +16,7 @@
  #include <windowsx.h>
  
  namespace {
-@@ -36,7 +32,7 @@
+@@ -37,7 +32,7 @@
          GetWindowPlacement(handle, &place);
          RECT r{};
          int maximized = 0;
@@ -24,17 +25,17 @@
                        &maximized) == 5 &&
              r.right - r.left >= 400 && r.bottom - r.top >= 300 && MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
              place.rcNormalPosition = r;
-@@ -51,9 +47,6 @@
+@@ -51,9 +46,6 @@
+     void Focus() override { ::SetFocus(handle); }
      void Invalidate() override { InvalidateRect(handle, nullptr, FALSE); }
  } g_window;
- 
+-
 -// "Start with Windows" is the usual per-user Run entry
 -const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
--
+ 
  struct Host : midnight::AppHost {
      std::function<void(midnight::PlayerEvent, int)> eventHandler;
- 
-@@ -85,7 +78,6 @@
+@@ -86,7 +78,6 @@
          s.dither = g_player->settings.dither;
          s.eqCount = g_player->settings.eqCount;
          s.autoPreamp = g_player->settings.autoPreamp;
@@ -42,7 +43,7 @@
      }
      void ApplySettings(const SettingsState& s) override
      {
-@@ -107,16 +99,6 @@
+@@ -108,16 +99,6 @@
          g_player->ApplySettings();
          if (exclusiveChanged)
              g_player->Save();
@@ -59,7 +60,7 @@
      }
      std::array<float, 32> Spectrum() override { return g_player->Spectrum(); }
      int Waveform(float* stereo, int frames) override { return g_player->Waveform(stereo, frames); }
-@@ -127,16 +109,10 @@
+@@ -128,16 +109,10 @@
          return ready;
      }
  
@@ -76,7 +77,7 @@
      }
  } g_host;
  
-@@ -229,7 +205,9 @@
+@@ -230,7 +205,9 @@
          g_player->TagsReady();
          return 0;
      case kMediaMessage:
@@ -87,7 +88,15 @@
              g_player->Next();
          else if (wParam == media_controls::kPrevious)
              g_player->Previous();
-@@ -250,11 +228,14 @@
+@@ -244,7 +221,6 @@
+         if (wParam) {  // Windows ends the app right after this: close the normal way first
+             DestroyWindow(hwnd);
+             Shutdown();
+-            rust_engine::Finish(3000);  // Windows allows about five seconds
+         }
+         return 0;
+     case WM_DESTROY: {
+@@ -252,11 +228,14 @@
          GetWindowPlacement(hwnd, &place);
          const RECT& r = place.rcNormalPosition;
          wchar_t text[80];
@@ -103,7 +112,7 @@
          PostQuitMessage(0);
          return 0;
      }
-@@ -264,72 +245,4 @@
+@@ -266,79 +245,4 @@
  
  }  // namespace
  
@@ -115,6 +124,12 @@
 -        SetForegroundWindow(running);
 -        return 0;
 -    }
+-    wchar_t self[MAX_PATH];
+-    const std::wstring own(self, GetModuleFileNameW(nullptr, self, MAX_PATH));
+-    SetDllDirectoryW((own.substr(0, own.find_last_of(L'\\')) + L"\\bin").c_str());  // BASS is there; it is delay-loaded
+-    // by full path: an old copy left beside the exe (a portable folder unzipped over) must not be taken instead
+-    for (const wchar_t* name : {L"bass.dll", L"bassmix.dll", L"bassloud.dll", L"bassflac.dll", L"basswasapi.dll"})
+-        LoadLibraryW((own.substr(0, own.find_last_of(L'\\')) + L"\\bin\\" + name).c_str());
 -    OleInitialize(nullptr);
 -    SetCurrentProcessExplicitAppUserModelID(L"Midnight.Player");
 -
@@ -173,6 +188,7 @@
 -    Shutdown();
 -    media_controls::Close();
 -    player.Close();
+-    rust_engine::Finish(10000);  // silent by now
 -    OleUninitialize();
 -    return 0;
 -}

@@ -6,12 +6,12 @@
 
 #include "data_dir.h"
 
-// A downloaded copy (Setup.exe or the portable zip) carries Python, FFmpeg and the engine beside Midnight.exe.
+// A downloaded copy (Setup.exe or the portable zip) carries the engine DLL and FFmpeg in bin\ beside Midnight.exe.
 // With portable.txt there too, everything Midnight saves stays in the data folder next to it.
 inline void UseBundledTools(const std::wstring& app, const std::wstring& roaming)
 {
     auto exists = [](const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; };
-    if (!exists(app + L"\\python\\python.exe"))
+    if (!exists(app + L"\\bin\\midnight_taste.dll") && !exists(app + L"\\python\\python.exe"))
         return;  // a developer's build: it uses what the PC has installed
     std::wstring data;
     if (exists(app + L"\\portable.txt")) {  // decided first: a portable copy must not move the installed data folder
@@ -23,7 +23,7 @@ inline void UseBundledTools(const std::wstring& app, const std::wstring& roaming
     // Everything Midnight starts looks here first
     std::wstring path(32767, L'\0');
     path.resize(GetEnvironmentVariableW(L"PATH", &path[0], (DWORD)path.size()));
-    SetEnvironmentVariableW(L"PATH", (app + L"\\python;" + app + L"\\ffmpeg;" + path).c_str());
+    SetEnvironmentVariableW(L"PATH", (app + L"\\bin;" + app + L"\\python;" + app + L"\\ffmpeg;" + path).c_str());
 
     CreateDirectoryW(data.c_str(), nullptr);
     const std::wstring pointer = data + L"\\engine_path.txt";

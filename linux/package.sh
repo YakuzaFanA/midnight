@@ -6,7 +6,7 @@ if [[ ! -f linux/bass/bassmix.h || ! -f linux/bass/libbassmix.so || ! -f linux/b
     exit 1
 fi
 
-version=${1:-1.3.0}
+version=${1:-1.0.3}
 arch=$(dpkg --print-architecture)
 dist=linux/dist
 deb="$dist/midnight_${version}_${arch}.deb"

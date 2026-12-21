@@ -621,7 +621,7 @@ void HomeWindow::CheckStats()
         return;
     if (statsPeriod_ == view_.stats_period()) {
         DWORD exitCode = 1;
-        if (oversized || !GetExitCodeProcess(statsProcess_, &exitCode) || exitCode != 0 ||
+        if (oversized || !EngineExitCode(statsProcess_, &exitCode) || exitCode != 0 ||
             !ParseListeningStats(statsText_, view_.stats))
             view_.stats.step = ListeningStats::Failed;
         StopStats();
@@ -1468,6 +1468,7 @@ void HomeWindow::SyncPlayer()
     }
 
     np.repeat = player_->Repeat();
+    np.repeatOne = player_->RepeatOne();
 
     std::wstring album;
     if (np.state != (int)midnight::PlayerState::Stopped) {
@@ -2030,7 +2031,11 @@ void HomeWindow::Perform(const Action& action)
     }
     if (action.type == Action::ToggleRepeat) {
         if (player_)
+        {
+            const bool one = view_.now_playing().repeatOne;
             player_->SetRepeat(view_.now_playing().repeat);
+            player_->SetRepeatOne(one);
+        }
         SyncPlayer();
         return;
     }

@@ -122,7 +122,7 @@ bool MakeSampleLibrary(const QDir& data)
         !WriteTone(data.filePath("music/Tiny Signal.wav"), 6, 550))
         return false;
 
-    const std::string violet = "T\tmusic/violet.wav\tViolet Water\tPaper Observatory\tAmbient\t0\t8\tart/violet.png\tGlass Harbor\n";
+    const std::string violet = "T\tmusic/violet.wav\tViolet Water\tPaper Observatory\tAmbient\t0\t0\tart/violet.png\tGlass Harbor\n";
     const std::string green = "T\tmusic/green.wav\tGlass Garden\tPaper Observatory\tAmbient\t0\t10\tart/green.png\tGlass Harbor\n";
     const std::string home = "P\tGlass Harbor Mix\tdaily\n" + violet + green +
                              "P\tRecently played\trecent\n" + violet + "P\tYour songs\tlibrary\n" + violet + green;

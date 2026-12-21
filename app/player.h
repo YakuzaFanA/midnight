@@ -76,7 +76,7 @@ struct PlaybackQueue : midnight::PlaybackQueue {
 // What the app remembers between runs, in app_state.tsv.
 struct PlayerSettings {
     float volume = 1.0f;
-    bool shuffle = false, repeat = false, crossfade = false, equalizer = false;
+    bool shuffle = false, repeat = false, repeatOne = false, crossfade = false, equalizer = false;
     bool exclusive = false;
     double crossfadeSeconds = 5.0;
     bool levelling = true;
@@ -143,6 +143,8 @@ public:
     void SetShuffle(bool on) override;
     bool Repeat() const override { return settings.repeat; }
     void SetRepeat(bool on) override;
+    bool RepeatOne() const override { return settings.repeatOne; }
+    void SetRepeatOne(bool on) override;
     bool Crossfade() const override { return settings.crossfade; }
     void SetCrossfade(bool on) override;
     bool Equalizer() const override { return settings.equalizer; }
@@ -167,6 +169,7 @@ public:
 private:
     void Fire(midnight::PlayerEvent event, int param = 0);
     std::shared_ptr<PlaylistEntry> FindNext() const;
+    std::shared_ptr<PlaylistEntry> FindAfter() const;  // what follows when a song ends by itself
     void TakeFromQueue(const std::shared_ptr<PlaylistEntry>& item);
     void SetCurrent(const std::shared_ptr<PlaylistEntry>& item);
     bool Start(const std::shared_ptr<PlaylistEntry>& item);  // false when the file cannot be played

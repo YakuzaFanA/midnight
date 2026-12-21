@@ -10,8 +10,8 @@ std::wstring HomeRowTitle(int day)
 {
     static const wchar_t* const kTitles[10] = {
         L"Jump back in",
-        L"Get your groove back on",
-        L"Let's jump in",
+        L"Back to the music",
+        L"Jump in",
         L"Where were we?",
         L"Run it back",
         L"Pick up where you left off",

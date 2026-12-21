@@ -135,11 +135,20 @@ int CheckHost(HWND hwnd, const QDir& data, Player& player)
     report(found, "search returns Violet Water");
     const bool played = report(found && ClickControl(hwnd, view->SongRowForTest(violet), true) &&
                                WaitForSong(player, violet), "song click starts Audio");
+    // listen for a moment, as a person would, before skipping
+    QEventLoop listen;
+    QTimer::singleShot(1200, &listen, &QEventLoop::quit);
+    listen.exec();
     const bool next = report(played && ClickControl(hwnd, view->next_rect()) &&
                              WaitForSong(player, green), "Next plays Glass Garden");
     const bool previous = report(next && ClickControl(hwnd, view->prev_rect()) &&
                                  WaitForSong(player, violet), "Previous plays Violet Water");
-    return loaded && opened && found && played && next && previous ? 0 : 1;
+    // the two skips above each log a play; without the song's length nothing can be learned from it
+    QFile log(data.filePath("plays.jsonl"));
+    const QByteArray plays = log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray();
+    const bool timed = report(previous && plays.count('\n') >= 2 && !plays.contains("\"duration\":0,"),
+                              "plays are logged with the song's length");
+    return loaded && opened && found && played && next && previous && timed ? 0 : 1;
 }
 }
 

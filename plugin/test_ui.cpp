@@ -1562,8 +1562,8 @@ int main(int argc, char** argv)
         {
             const std::vector<std::wstring> expected = {
                 L"Jump back in",
-                L"Get your groove back on",
-                L"Let's jump in",
+                L"Back to the music",
+                L"Jump in",
                 L"Where were we?",
                 L"Run it back",
                 L"Pick up where you left off",
@@ -1879,9 +1879,11 @@ int main(int argc, char** argv)
         CHECK(shufBlocked.type == Action::None && !djView.now_playing().shuffle);
         Action repToggle;
         CHECK(djView.Click(repX, repY, &repToggle));
-        CHECK(repToggle.type == Action::ToggleRepeat && !djView.now_playing().repeat);
+        CHECK(repToggle.type == Action::ToggleRepeat && djView.now_playing().repeatOne);  // the list -> the song
         CHECK(djView.Click(repX, repY, &repToggle));
-        CHECK(repToggle.type == Action::ToggleRepeat && djView.now_playing().repeat);
+        CHECK(repToggle.type == Action::ToggleRepeat && !djView.now_playing().repeat && !djView.now_playing().repeatOne);
+        CHECK(djView.Click(repX, repY, &repToggle));
+        CHECK(repToggle.type == Action::ToggleRepeat && djView.now_playing().repeat && !djView.now_playing().repeatOne);
         djView.MouseMove(-1, -1);
         Render(djView, folder + L"\\now_dj_shuffle_disabled.png");
 
@@ -2666,9 +2668,14 @@ int main(int argc, char** argv)
         CHECK(a.type == Action::ToggleRepeat && npv.now_playing().repeat);
         Render(npv, folder + L"\\now_repeat_on.png");
         CHECK(npv.Click(repX, repY, &a));
-        CHECK(a.type == Action::ToggleRepeat && !npv.now_playing().repeat);
+        CHECK(a.type == Action::ToggleRepeat && npv.now_playing().repeat && npv.now_playing().repeatOne);
+        Render(npv, folder + L"\\now_repeat_one.png");
+        CHECK(npv.Click(repX, repY, &a));
+        CHECK(a.type == Action::ToggleRepeat && !npv.now_playing().repeat && !npv.now_playing().repeatOne);
         CHECK(npv.DoubleClick(repX, repY, &a));
-        CHECK(a.type == Action::ToggleRepeat && npv.now_playing().repeat);
+        CHECK(a.type == Action::ToggleRepeat && npv.now_playing().repeat && !npv.now_playing().repeatOne);
+        CHECK(npv.DoubleClick(repX, repY, &a));
+        CHECK(a.type == Action::ToggleRepeat && npv.now_playing().repeatOne);
         CHECK(npv.DoubleClick(repX, repY, &a));
         CHECK(a.type == Action::ToggleRepeat && !npv.now_playing().repeat);
 

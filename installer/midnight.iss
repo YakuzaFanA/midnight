@@ -10,12 +10,17 @@
 #endif
 
 [Setup]
+#ifdef TestBuild
+AppId=MidnightPackTest
+#else
 AppId={{B7D3E1A2-5C4F-4E8B-9A16-3F2D7C9E0B54}
+#endif
 AppName=Midnight
 AppVersion={#AppVersion}
 AppPublisher=Midnight
 DefaultDirName={localappdata}\Programs\Midnight
 DisableProgramGroupPage=yes
+UninstallFilesDir={app}\uninstall
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -34,9 +39,21 @@ VersionInfoDescription=Midnight setup
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
+; An older Midnight kept its files at the top and ran on Python
+[InstallDelete]
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\bass*.txt"
+Type: files; Name: "{app}\PHOSPHOR_LICENSE.txt"
+Type: files; Name: "{app}\THIRD-PARTY.txt"
+Type: files; Name: "{app}\unins000.*"
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\engine"
+Type: filesandordirs; Name: "{app}\ffmpeg"
+
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
+#ifndef TestBuild
 [Icons]
 Name: "{autoprograms}\Midnight"; Filename: "{app}\Midnight.exe"
 Name: "{autodesktop}\Midnight"; Filename: "{app}\Midnight.exe"; Tasks: desktopicon
@@ -48,5 +65,4 @@ Filename: "{app}\Midnight.exe"; Description: "Launch Midnight"; Flags: nowait po
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/im Midnight.exe"; Flags: runhidden; RunOnceId: "CloseMidnight"
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\engine\__pycache__"
+#endif

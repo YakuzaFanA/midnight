@@ -257,7 +257,7 @@ bool View::SetNowPlaying(const NowPlaying& state)
     bool beforeHas = !before.path.empty() || !before.title.empty();
     bool afterHas = !next.path.empty() || !next.title.empty();
     if (beforeHas != afterHas || before.state != next.state || before.shuffle != next.shuffle ||
-        before.shuffleMode != next.shuffleMode || before.repeat != next.repeat || before.levelNote != next.levelNote)
+        before.shuffleMode != next.shuffleMode || before.repeat != next.repeat || before.repeatOne != next.repeatOne || before.levelNote != next.levelNote)
         return true;
 
     int volW = (volume_rect_.right > volume_rect_.left) ? (volume_rect_.right - volume_rect_.left) : 110;
@@ -425,6 +425,11 @@ void Painter::NowPlayingBar()
         float rcx = (repeatRc.left + repeatRc.right) * 0.5f;
         float rcy = (repeatRc.top + repeatRc.bottom) * 0.5f;
         RepeatIcon(rcx, rcy, col);
+        if (v.now_.repeatOne) {  // a small 1 inside the arrows
+            RoundPen one(col, 18.0f);
+            PointF digit[3] = {PointF(rcx - 1.3f, rcy - 1.0f), PointF(rcx + 0.5f, rcy - 2.2f), PointF(rcx + 0.5f, rcy + 2.2f)};
+            g.DrawLines(&one, digit, 3);
+        }
         if (v.now_.repeat) {
             SolidBrush dot(Col(t.accent));
             g.FillEllipse(&dot, rcx - 1.5f, rcy + 9.0f, 3.0f, 3.0f);

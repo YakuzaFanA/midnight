@@ -2,6 +2,7 @@
 #include "bundle.h"
 #include "data_dir.h"
 #include "host_api.h"
+#include "launch.h"
 #include "media_controls.h"
 #include "player.h"
 
@@ -243,6 +244,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam) {  // Windows ends the app right after this: close the normal way first
             DestroyWindow(hwnd);
             Shutdown();
+            rust_engine::Finish(3000);  // Windows allows about five seconds
         }
         return 0;
     case WM_DESTROY: {
@@ -272,6 +274,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
         SetForegroundWindow(running);
         return 0;
     }
+    wchar_t self[MAX_PATH];
+    const std::wstring own(self, GetModuleFileNameW(nullptr, self, MAX_PATH));
+    SetDllDirectoryW((own.substr(0, own.find_last_of(L'\\')) + L"\\bin").c_str());  // BASS is there; it is delay-loaded
+    // by full path: an old copy left beside the exe (a portable folder unzipped over) must not be taken instead
+    for (const wchar_t* name : {L"bass.dll", L"bassmix.dll", L"bassloud.dll", L"bassflac.dll", L"basswasapi.dll"})
+        LoadLibraryW((own.substr(0, own.find_last_of(L'\\')) + L"\\bin\\" + name).c_str());
     OleInitialize(nullptr);
     SetCurrentProcessExplicitAppUserModelID(L"Midnight.Player");
 
@@ -330,6 +338,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
     Shutdown();
     media_controls::Close();
     player.Close();
+    rust_engine::Finish(10000);  // silent by now
     OleUninitialize();
     return 0;
 }

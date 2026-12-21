@@ -211,7 +211,12 @@ struct NowPlaying {
     int state = 0;
     float volume = 1.0f;
     bool shuffle = false;
-    bool repeat = false;
+    bool repeat = false, repeatOne = false;
+    void CycleRepeat()  // off, the list, the one song
+    {
+        repeatOne = repeat && !repeatOne;
+        repeat = repeatOne || !repeat;
+    }
     ShuffleMode shuffleMode = ShuffleMode::Off;
     std::wstring levelNote;  // what volume levelling is doing to this song
 };

@@ -35,4 +35,4 @@
 +    return L"python3 " + args;
  }
  
- inline BOOL LaunchEngineProcess(std::wstring& command, const std::wstring& engine, DWORD flags,
+ #ifdef _WIN32

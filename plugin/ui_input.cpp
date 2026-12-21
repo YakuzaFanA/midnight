@@ -811,7 +811,7 @@ bool View::ClickHit(const Hit& hit, int x, int y, Action* action)
         break;
     }
     case Nav::ToggleRepeat:
-        now_.repeat = !now_.repeat;
+        now_.CycleRepeat();
         *action = {Action::ToggleRepeat, -1, -1, -1};
         break;
     case Nav::ToggleNowView:
@@ -1031,7 +1031,7 @@ bool View::DoubleClick(int x, int y, Action* action)
             return true;
         }
         if (hit.nav == Nav::ToggleRepeat) {
-            now_.repeat = !now_.repeat;
+            now_.CycleRepeat();
             *action = {Action::ToggleRepeat, -1, -1, -1};
             return true;
         }

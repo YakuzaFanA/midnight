@@ -16,7 +16,7 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 - A listening stats page (week, month, year, all time) and optional scrobbling to ListenBrainz.
 - Discord Rich Presence, which shows what you're playing (a setting turns it off).
 - A small always-on-top mini-player.
-- A DJ that introduces songs from facts in your own history (off at first; speaking needs a local voice setup).
+- A DJ that introduces songs from facts in your own history. It is not in the download yet; you can run it from source with a local voice setup.
 - Phone sync with the Android app over your home network (Windows only for now).
 
 ![Full-screen lyrics](docs/img/lyrics.png)
@@ -30,17 +30,19 @@ Honestly, it first started as an AIMP plugin to just get that Spotify look and f
 
 ## Download
 
-Midnight 1.0.2 is on the [releases page](../../releases/latest).
+Midnight 1.0.3 is on the [releases page](../../releases/latest).
 
-**Windows:** get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes Python and FFmpeg.
+**Windows:** get `MidnightSetup.exe` or `Midnight-Portable.zip` from the [latest release](../../releases/latest). It needs 64-bit Windows 10 or 11. The download includes FFmpeg.
 
-**Linux (early):** get `Midnight-1.0.2-linux-amd64.deb` from the [latest release](../../releases/latest) and install it:
+**Android:** get `Midnight-1.0.3-android.apk` from the [latest release](../../releases/latest), open it on your phone and allow installing from that source. It can sync with the Windows app over your home network.
+
+**Linux (early):** get `Midnight-1.0.3-linux-amd64.deb` from the [latest release](../../releases/latest) and install it:
 
 ```
-sudo apt install ./Midnight-1.0.2-linux-amd64.deb
+sudo apt install ./Midnight-1.0.3-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync and exclusive output don't work on Linux, and it doesn't learn your taste yet (plays are saved without the song's length). The release notes list everything.
+It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync and exclusive output don't work on Linux,. The release notes list everything.
 
 ## Privacy
 
@@ -60,20 +62,19 @@ See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scori
 |---|---|
 | `app/` | The Windows app: window, audio, player |
 | `plugin/` | The screen and the code around it |
-| `engine/` | Python: taste, mixes, lyrics, covers, sync, DJ |
+| `rust/` | The Windows engine: library, taste, mixes, lyrics, covers, sync, scrobbling, phone sync |
+| `engine/` | Python: the same engine for Linux, and the DJ |
 | `installer/` | Builds the Setup exe and the zip |
 | `linux/` | The Linux port: Qt 6 window, BASS audio, and the `.deb` packaging |
 
 ## Building from source
 
-You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. Tests: `plugin\build.bat` (UI), `app\test_player.bat`, `app\test_audio.bat`, and `python -m unittest` in `engine/`. For Linux, see [linux/NOTES.md](linux/NOTES.md): it needs Qt 6, the AIMP SDK headers and the Linux BASS libraries in `linux/bass`.
+You need Visual Studio's C++ tools and the BASS libraries from [un4seen.com](https://www.un4seen.com) in `vendor/bass`. Then run `app\build.bat`. The engine DLL needs Rust: run `cargo build --release` in `rust/` and put `midnight_taste.dll` beside `Midnight.exe` (without it the app runs the Python engine). Tests: `plugin\build.bat` (UI), `app\test_player.bat`, `app\test_audio.bat`, and `python -m unittest` in `engine/`. For Linux, see [linux/NOTES.md](linux/NOTES.md): it needs Qt 6, the AIMP SDK headers and the Linux BASS libraries in `linux/bass`.
 
 ## License
 
-Midnight's own code is under the [MIT license](LICENSE). The parts made by other people (BASS, FFmpeg, Python, Phosphor Icons, Figtree) keep their own licenses, listed in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt). BASS is not in this repo and is free only for non-commercial use. The Linux `.deb` includes the BASS libraries for Linux (with the BASS license text), under the same non-commercial terms.
-
-The Windows download also includes [pykakasi](https://codeberg.org/miurahr/pykakasi), which the DJ uses to say Japanese names. The Linux `.deb` does not include it. pykakasi is under the GPL-3.0-or-later license. Its license text ships with it in `python\site-packages\_licenses`, and its source is the Python files beside it and at the link above. It runs only inside the bundled Python engine, which Midnight starts as a separate program, so the GPL covers pykakasi itself and not the rest of the download. Each part keeps its own license: Midnight's own code is MIT, BASS and its add-ons stay under Un4seen's non-commercial terms (neither MIT nor the GPL covers them), and the other parts are listed in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).
+Midnight's own code is under the [MIT license](LICENSE). The parts made by other people (BASS, FFmpeg, the Rust libraries, Phosphor Icons, Figtree) keep their own licenses, listed in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt). BASS is not in this repo and is free only for non-commercial use. The Linux `.deb` includes the BASS libraries for Linux (with the BASS license text), under the same non-commercial terms.
 
 ## Credits
 
-BASS, its format add-ons and BASS WASAPI (un4seen, free for non-commercial use), FFmpeg, Python, Phosphor Icons, and the Figtree font (SIL Open Font License). Full list in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).
+BASS, its format add-ons and BASS WASAPI (un4seen, free for non-commercial use), FFmpeg, the Rust libraries, Python (Linux), Phosphor Icons, and the Figtree font (SIL Open Font License). Full list in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).

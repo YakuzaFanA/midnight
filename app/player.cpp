@@ -401,6 +401,11 @@ std::shared_ptr<PlaylistEntry> Player::FindNext() const
     return settings.repeat ? list->items.front() : nullptr;
 }
 
+std::shared_ptr<PlaylistEntry> Player::FindAfter() const
+{
+    return settings.repeatOne && current_ ? current_ : FindNext();  // the Next button still moves on
+}
+
 void Player::TakeFromQueue(const std::shared_ptr<PlaylistEntry>& item)
 {
     auto queued = std::find_if(queue_.items.begin(), queue_.items.end(),
@@ -430,7 +435,7 @@ void Player::RefreshNext()
     refreshPosted_ = false;
     if (!needNext_)
         return;
-    auto next = FindNext();
+    auto next = FindAfter();
     if (next == next_)
         return;
     next_ = next;
@@ -501,7 +506,7 @@ void Player::OnAudio(WPARAM event, LPARAM serial)
         Fire(midnight::PlayerEvent::StreamStart);
         Save();
     } else if (event == (WPARAM)AudioEvent::Ended) {
-        if (auto next = FindNext())
+        if (auto next = FindAfter())
             StartOrSkip(next);
         else
             Finish();
@@ -637,7 +642,8 @@ bool Player::CurrentTrackInfo(TrackItem& out)
     if (!current_ || State() == midnight::PlayerState::Stopped)
         return false;
     out = Info(current_->path);
-    if (!restored_)
+    // Linux learns the length a moment after the song starts: keep the one from the tags until then
+    if (!restored_ && audio_.Duration() > 0)
         out.duration = (int)std::lround(audio_.Duration());
     return true;
 }
@@ -658,6 +664,12 @@ void Player::SetShuffle(bool on)
 void Player::SetRepeat(bool on)
 {
     settings.repeat = on;
+    ScheduleRefresh();
+}
+
+void Player::SetRepeatOne(bool on)
+{
+    settings.repeatOne = on;
     ScheduleRefresh();
 }
 
@@ -784,7 +796,7 @@ void Player::Save()
         return;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "volume\t" << settings.volume << "\nshuffle\t" << settings.shuffle << "\nrepeat\t" << settings.repeat
+    out << "volume\t" << settings.volume << "\nshuffle\t" << settings.shuffle << "\nrepeat\t" << settings.repeat << "\nrepeat_one\t" << settings.repeatOne
         << "\ncrossfade\t" << settings.crossfade << "\ncrossfade_seconds\t" << settings.crossfadeSeconds << "\nlevelling\t"
         << settings.levelling << "\nvisualizer_sync\t" << settings.visualizerSync << "\nequalizer\t"
         << settings.equalizer << "\npreamp\t" << settings.preamp << "\nauto_preamp\t" << settings.autoPreamp << "\ndither\t" << settings.dither << "\neq_count\t" << settings.eqCount
@@ -835,6 +847,8 @@ void Player::Load()
             settings.shuffle = number != 0;
         else if (name == "repeat")
             settings.repeat = number != 0;
+        else if (name == "repeat_one")
+            settings.repeatOne = number != 0;
         else if (name == "crossfade")
             settings.crossfade = number != 0;
         else if (name == "crossfade_seconds")

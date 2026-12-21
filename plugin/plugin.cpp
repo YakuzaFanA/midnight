@@ -86,6 +86,9 @@ public:
             double playerDur = player_->Duration();
             if (std::isfinite(playerDur) && playerDur > 0.0)
                 dur = playerDur;
+            // Linux can start a song before anything knows its length: take it once the player does
+            if (track_.open && track_.duration <= 0 && dur > 0)
+                track_.duration = (int)std::lround(dur);
             if (track_.open && djPrep_.ShouldPrepare(position, dur)) {
                 std::wstring nextPath = window_.ResolveNextSongPath(track_.path);
                 if (!nextPath.empty())

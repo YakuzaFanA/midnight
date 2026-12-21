@@ -81,7 +81,7 @@ void Painter::StatsPage()
 
     if (stats.allPlays < 10) {
         v.stats_empty_rect_ = Rc((float)x0, (float)y, (float)cw, 54.0f);
-        TextWrap(L"You gotta listen more before knowing about these!", 15.0f, false, t.subtext, F(v.stats_empty_rect_));
+        TextWrap(L"Listen to more songs to see these.", 15.0f, false, t.subtext, F(v.stats_empty_rect_));
         y += 54;
         return;
     }

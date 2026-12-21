@@ -119,7 +119,7 @@ bool InitDevice(int device, HWND window)
 #ifndef MIDNIGHT_AUDIO_TEST
 HMODULE LoadWasapi(bool silent)
 {
-    return silent ? nullptr : LoadLibraryExW(L"basswasapi.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    return silent ? nullptr : LoadLibraryExW(L"basswasapi.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS);
 }
 
 FARPROC WasapiProc(HMODULE module, const char* name) { return GetProcAddress(module, name); }

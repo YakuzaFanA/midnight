@@ -1,0 +1,3 @@
+# wide lines, short constructs on one line: the way the code was already written
+max_width = 120
+use_small_heuristics = "Max"

@@ -29,8 +29,27 @@ inline std::wstring PythonCommand(const std::wstring& args, const std::wstring& 
     return L"python " + args;
 }
 
+#ifdef _WIN32
+#include "launch_rust.h"
+#endif
+
 inline BOOL LaunchEngineProcess(std::wstring& command, const std::wstring& engine, DWORD flags,
                                 STARTUPINFOW& startup, PROCESS_INFORMATION& process, BOOL inherit = FALSE)
 {
+#ifdef _WIN32
+    static const rust_engine::App app = rust_engine::Load(LaunchAppFolder());
+    if (rust_engine::Start(app, command, flags, startup, process))
+        return TRUE;
+#endif
     return CreateProcessW(nullptr, command.data(), nullptr, nullptr, inherit, flags, nullptr, engine.c_str(), &startup, &process);
+}
+
+// The exit code of what LaunchEngineProcess started: a process, or a thread of the Rust engine
+inline BOOL EngineExitCode(HANDLE job, DWORD* code)
+{
+#ifdef _WIN32
+    if (GetExitCodeThread(job, code))
+        return TRUE;
+#endif
+    return GetExitCodeProcess(job, code);
 }

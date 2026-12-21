@@ -156,6 +156,30 @@ static std::string Read(const std::wstring& path)
 }
 
 // A packaged copy brings its own tools; the portable one also keeps its data beside itself
+// Repeat one: the song starts again by itself, the Next button still moves on
+static void TestRepeatOne(const std::wstring& dir)
+{
+    FreshStart(dir);
+    Player p(dir);
+    Playlist* list = Fill(p, L"one", {L"a.mp3", L"b.mp3"});
+    p.SetShuffle(false);
+    p.SetRepeat(true);
+    p.SetRepeatOne(true);
+    PlayIndex(p, list, 0);
+    for (int i = 0; i < 3; ++i) {
+        SongEnds(p);
+        CHECK(p.current() && p.current()->index == 0);
+    }
+    Queue(p, list, L"c.mp3", true);
+    SongEnds(p);
+    CHECK(p.current()->index == 0);  // a queued song waits
+    p.Next();
+    CHECK(p.current()->path == L"c.mp3");
+    p.SetRepeatOne(false);
+    SongEnds(p);
+    CHECK(p.current()->path == L"b.mp3");
+}
+
 static void TestBundledTools(const std::wstring& temp)
 {
     const std::wstring app = temp + L"midnight-bundle-t\u00e9st", roaming = app + L"-appdata", own = app + L"\\data";
@@ -163,7 +187,7 @@ static void TestBundledTools(const std::wstring& temp)
     for (const std::wstring& file : {own + L"\\engine_path.txt", own + L"\\no_dj", own + L"\\no_online", own + L"\\no_discord",
                                      normal + L"\\engine_path.txt", normal + L"\\no_dj", normal + L"\\no_online",
                                      normal + L"\\no_discord", earlier + L"\\likes.txt", app + L"\\portable.txt",
-                                     app + L"\\python\\python.exe"})
+                                     app + L"\\python\\python.exe", app + L"\\bin\\midnight_taste.dll"})
         DeleteFileW(file.c_str());
     for (const std::wstring& folder : {normal, earlier})
         RemoveDirectoryW(folder.c_str());
@@ -177,9 +201,20 @@ static void TestBundledTools(const std::wstring& temp)
     CHECK(Env(L"PATH") == path);
     CHECK(!Exists(normal + L"\\engine_path.txt"));
 
+    // a download without Python: the engine DLL in bin is enough to set it up
+    CreateDirectoryW((app + L"\\bin").c_str(), nullptr);
+    fclose(_wfopen((app + L"\\bin\\midnight_taste.dll").c_str(), L"wb"));
+    UseBundledTools(app, roaming);
+    CHECK(Env(L"PATH") == app + L"\\bin;" + app + L"\\python;" + app + L"\\ffmpeg;" + path);
+    CHECK(Exists(normal + L"\\engine_path.txt"));
+    for (const wchar_t* file : {L"\\engine_path.txt", L"\\no_dj", L"\\no_online", L"\\no_discord"})
+        DeleteFileW((normal + file).c_str());
+    DeleteFileW((app + L"\\bin\\midnight_taste.dll").c_str());
+    SetEnvironmentVariableW(L"PATH", path.c_str());
+
     fclose(_wfopen((app + L"\\python\\python.exe").c_str(), L"wb"));
     UseBundledTools(app, roaming);  // installed by Setup
-    CHECK(Env(L"PATH") == app + L"\\python;" + app + L"\\ffmpeg;" + path);
+    CHECK(Env(L"PATH") == app + L"\\bin;" + app + L"\\python;" + app + L"\\ffmpeg;" + path);
     CHECK(Env(L"MIDNIGHT_DIR").empty());
     CHECK(Read(normal + L"\\engine_path.txt").find("midnight-bundle-t\xc3\xa9st\\engine\n") != std::string::npos);
     CHECK(Exists(normal + L"\\no_dj"));
@@ -327,6 +362,7 @@ int main()
     std::wstring dir = std::wstring(temp) + L"midnight-player-test";
     CreateDirectoryW(dir.c_str(), nullptr);
     DeleteFileW((dir + L"\\app_state.tsv").c_str());
+    TestRepeatOne(dir);
     TestBundledTools(temp);
     TestDataFolder(temp);
     TestRandomOperations(dir);

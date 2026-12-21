@@ -1,12 +1,14 @@
 """Builds the two downloads: Midnight-Portable.zip and MidnightSetup.exe.
 
-Build the app first (app\\build.bat). The Python and FFmpeg archives named below sit in the deps folder
+Build the app first (app\\build.bat). The engine DLL is built here, from the Rust repository (MIDNIGHT_ENGINE_REPO,
+by default rust\\ here, or the repository next door). The FFmpeg archive named below sits in the deps folder
 (MIDNIGHT_DEPS, by default ..\\midnight-share\\deps); Setup.exe also needs Inno Setup.
 
     python installer\\pack.py 1.1.0
 """
 import getpass
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -17,7 +19,10 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = os.environ.get('MIDNIGHT_DEPS') or os.path.join(REPO, '..', 'midnight-share', 'deps')
 OUT = os.environ.get('MIDNIGHT_OUT') or os.path.join(REPO, '..', 'midnight-share', 'release')
-PYTHON = ('python/python-3.13.17-embed-amd64.zip', '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38')
+# the public repository carries the engine in rust\; here it is its own repository next door
+ENGINE_REPO = os.environ.get('MIDNIGHT_ENGINE_REPO') or os.path.join(REPO, 'rust')
+if not os.path.isdir(ENGINE_REPO):
+    ENGINE_REPO = os.path.join(REPO, '..', '..', 'Rust-midnightdll-taste-engine')
 FFMPEG = ('ffmpeg/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip', '05b4f963b704199dc156a5e901f2b67ece08b54555e9abe588d81f7b6ad0e536')
 
 
@@ -27,18 +32,6 @@ def archive(name, sha256):
         if hashlib.file_digest(f, 'sha256').hexdigest() != sha256:
             sys.exit(f'{name} is not the expected file')
     return zipfile.ZipFile(path)
-
-
-def tracked(repo, folder):
-    # -z: names with spaces or accents come back as they are, not quoted
-    out = subprocess.check_output(['git', '-C', repo, 'ls-files', '-z', folder])
-    return [name for name in out.decode('utf-8').split('\0') if name]
-
-
-def shipped(name):
-    """False for the tests, the stress tests and developer tools: they stay home."""
-    return not (name.startswith(('test_', 'stress_')) or name.endswith(('.wav', '_server.py'))
-                or name in ('voice_lab.py', 'voice_base.py', 'evaluate_taste.py'))
 
 
 def inno_compiler():
@@ -55,50 +48,61 @@ def copy(source, folder):
     shutil.copy(os.path.join(REPO, source), folder)
 
 
-# Python packages the engine imports, copied from the deps folder (deps\\site-packages, with their licence files in _licenses).
-# pykakasi is GPL-3.0-or-later: its licence text ships with it and THIRD-PARTY.txt says so.
-SITE_PACKAGES = ('pykakasi', 'jaconv', 'deprecated', 'wrapt', 'anyascii', '_licenses')
+def build_engine():
+    """Builds midnight_taste.dll with this PC's folders left out of it, and returns where it is."""
+    target = os.path.join(ENGINE_REPO, 'target', 'pack')
+    flags = ['-C', 'target-feature=+crt-static']
+    for folder, name in ((os.path.expanduser('~'), 'home'), (os.path.abspath(ENGINE_REPO), 'engine')):
+        flags += ['--remap-path-prefix', f'{folder}={name}']
+    env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags), CARGO_TARGET_DIR=target)
+    subprocess.run(['cargo', 'build', '--release', '--locked'], cwd=ENGINE_REPO, env=env, check=True)
+    return os.path.join(target, 'release', 'midnight_taste.dll')
 
 
-def add_site_packages(root, deps=None):
-    source = os.path.join(deps or DEPS, 'site-packages')
-    for name in SITE_PACKAGES:
-        if not os.path.isdir(os.path.join(source, name)):
-            sys.exit(f'{name} is missing from {source}: the DJ could not read Japanese names')
-    target = os.path.join(root, 'python', 'site-packages')
-    for name in SITE_PACKAGES:
-        shutil.copytree(os.path.join(source, name), os.path.join(target, name), ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-    with open(os.path.join(root, 'python', 'python313._pth'), 'a', encoding='ascii') as f:
-        f.write('site-packages\n')
+def rust_licences():
+    """The licence texts of everything built into the engine DLL."""
+    found = json.loads(subprocess.check_output(
+        ['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc'],
+        cwd=ENGINE_REPO))
+    out = ['The parts built into midnight_taste.dll (SQLite, inside rusqlite, is in the public domain).\n']
+    for package in sorted(found['packages'], key=lambda p: (p['name'], p['version'])):
+        if package['source'] is None:
+            continue  # the engine itself
+        out.append(f"\n{'=' * 78}\n{package['name']} {package['version']}: {package['license']}\n{package['repository'] or ''}\n")
+        folder = os.path.dirname(package['manifest_path'])
+        for name in sorted(os.listdir(folder)):
+            if name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE')) and os.path.isfile(os.path.join(folder, name)):
+                with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as f:
+                    out.append(f'\n--- {name}\n{f.read()}')
+    return ''.join(out)
 
 
 def stage(root):
-    for name in ('Midnight.exe', 'bass.dll', 'basswasapi.dll', 'bassflac.dll', 'bassmix.dll', 'bassloud.dll'):
-        copy(f'app/build/{name}', root)
+    """The top holds Midnight.exe and the README; every DLL and program is in bin, every licence in licenses."""
+    programs, licences = os.path.join(root, 'bin'), os.path.join(root, 'licenses')
+    copy('app/build/Midnight.exe', root)
+    copy('installer/README.txt', root)
+    for name in ('bass.dll', 'basswasapi.dll', 'bassflac.dll', 'bassmix.dll', 'bassloud.dll'):
+        copy(f'app/build/{name}', programs)
     for name in ('bass.txt', 'basswasapi.txt', 'bassflac.txt', 'bassmix.txt', 'bassloud.txt'):
-        copy(f'vendor/bass/{name}', root)
-    copy('assets/icon/PHOSPHOR_LICENSE.txt', root)
+        copy(f'vendor/bass/{name}', licences)
+    copy('assets/icon/PHOSPHOR_LICENSE.txt', licences)
+    copy('installer/THIRD-PARTY.txt', licences)
     for name in ('Figtree-Regular.ttf', 'Figtree-Bold.ttf', 'OFL.txt'):
         copy(f'app/fonts/{name}', os.path.join(root, 'fonts'))
-    for name in ('README.txt', 'THIRD-PARTY.txt'):
-        copy(f'installer/{name}', root)
-    for rel in tracked(REPO, 'engine'):
-        name = os.path.basename(rel)
-        if shipped(name):
-            copy(rel, os.path.join(root, os.path.dirname(rel)))
+    copy(build_engine(), programs)
+    with open(os.path.join(licences, 'THIRD-PARTY-RUST.txt'), 'w', encoding='utf-8') as f:
+        f.write(rust_licences())
     personal_check(root)  # our own files only: the third-party ones below are verified by their hash
 
-    with archive(*PYTHON) as z:
-        z.extractall(os.path.join(root, 'python'))
-    with open(os.path.join(root, 'python', 'python313._pth'), 'a', encoding='ascii') as f:
-        f.write('..\\engine\n')  # the embeddable Python only imports from the places listed here
-    add_site_packages(root)
     with archive(*FFMPEG) as z:
-        os.makedirs(os.path.join(root, 'ffmpeg'))
         for item in z.namelist():
             name = item.rsplit('/', 1)[-1]
-            if name and name != 'ffplay.exe' and ('/bin/' in item or name == 'LICENSE.txt'):
-                with open(os.path.join(root, 'ffmpeg', name), 'wb') as f:
+            if name and name != 'ffplay.exe' and '/bin/' in item:
+                with open(os.path.join(programs, name), 'wb') as f:
+                    f.write(z.read(item))
+            elif name == 'LICENSE.txt':
+                with open(os.path.join(licences, 'FFmpeg-LICENSE.txt'), 'wb') as f:
                     f.write(z.read(item))
 
 

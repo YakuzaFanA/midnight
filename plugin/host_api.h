@@ -104,6 +104,8 @@ public:
     virtual void SetShuffle(bool on) = 0;
     virtual bool Repeat() const = 0;
     virtual void SetRepeat(bool on) = 0;
+    virtual bool RepeatOne() const = 0;  // the current song again and again; only with Repeat on
+    virtual void SetRepeatOne(bool on) = 0;
     virtual bool Crossfade() const = 0;
     virtual void SetCrossfade(bool on) = 0;
     // What "Normalize volume" is doing to the current song, for under the seek bar; empty when it does nothing
