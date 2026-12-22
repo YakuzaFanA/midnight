@@ -1,6 +1,7 @@
 import datetime
 import math
 import os
+import shutil
 import sys
 import time
 
@@ -32,8 +33,9 @@ VOICE_FILE = tts_api.VOICE_FILE
 INTRO_WAIT_SECONDS = 15   # how long a song's intro may be waited for while the voice is still making it
 DEFAULT_SETTINGS = {'enabled': True, 'every': 3, 'min_gap_seconds': 90, 'voice': tts_api.DEFAULT_VOICE}
 TALK_CYCLE, TALK_SLOTS = 5, (0, 2)   # set positions 0, 2, 5, 7, 10, 12...: a line every 2 or 3 songs
-RECENT_LIMIT = 40
-SESSION_RECENT_ADD = 10
+RECENT_LIMIT = 90        # three whole sets
+SESSION_RECENT_ADD = 30  # a set's first songs, the ones likely heard, so the next sets pick others
+SET_SIZE = 150           # about ten hours: the DJ stops at the end of its set, so the set is long
 
 
 def _is_number(value):
@@ -266,11 +268,11 @@ def fresh_set(store, data_dir, now=None, hour=None):
     session += 1
     roots = library.read_roots(data_dir)
     if now is None:
-        picked = djset.build(store, session=session, avoid=recent, roots=roots, hour=hour)
+        picked = djset.build(store, size=SET_SIZE, session=session, avoid=recent, roots=roots, hour=hour)
     else:
         today = datetime.date.fromtimestamp(now)
         effective_hour = datetime.datetime.fromtimestamp(now).hour if hour is None else hour
-        picked = djset.build(store, today=today, now=now, hour=effective_hour,
+        picked = djset.build(store, size=SET_SIZE, today=today, now=now, hour=effective_hour,
                              session=session, avoid=recent, roots=roots)
     if not picked:
         return []
@@ -282,7 +284,8 @@ def fresh_set(store, data_dir, now=None, hour=None):
     dj_lines = list(export.lines([{'name': 'DJ', 'kind': 'dj', 'tracks': dj_tracks}]))
     _replace_dj_block(os.path.join(data_dir, HOME_FILE), dj_lines)
 
-    updated_recent = (recent + picked[:SESSION_RECENT_ADD])[-RECENT_LIMIT:]
+    # in a small library the memory stays short, or every song would count as recent and nothing would change
+    updated_recent = (recent + picked[:min(SESSION_RECENT_ADD, len(by_id) // 3)])[-min(RECENT_LIMIT, len(by_id) // 2):]
     write_json(os.path.join(data_dir, SESSIONS_FILE), {'session': session, 'recent': updated_recent})
     djcache.keep_only(data_dir, picked)
     return picked
@@ -408,6 +411,11 @@ def learn_ahead(store, data_dir, after_path, learn=None):
 
 # The next session's opening, recorded when the DJ is turned off or Midnight closes, so pressing DJ speaks at once
 OPENING_FILE = 'dj_opening.json'
+# the listener's own welcome: when this file is in the data folder it opens every session, and no opening is generated
+INTRO_FILE = 'dj_intro.wav'
+INTRO_TEXT = ("Welcome back. It's Midnight, your personal DJ. Yes, I'm AI, but I still have those grooves. Think of "
+              "this as your own little radio station, built around what you actually listen to. Without further ado, "
+              "let's get into it.")
 OPENING_AUDIO = 'dj_opening.wav'
 PREPARE_LOCK = 'dj_preparing'
 OPENING_STOCK = 3               # intros recorded with the opening, for the set's next songs
@@ -446,6 +454,11 @@ def prepare_opening(store, data_dir, client, now=None, speak=None, hour=None):
         if upcoming is None:
             return None
         hour = datetime.datetime.now().hour if hour is None else hour
+        intro = os.path.join(data_dir, INTRO_FILE)
+        if os.path.exists(intro):
+            entry = {'path': path, 'text': INTRO_TEXT, 'audio': intro, 'at': now}
+            write_json(os.path.join(data_dir, OPENING_FILE), entry)
+            return entry
         text = make_line(client, personal.History(store.plays(), now), None, upcoming, hour, now)
         if not text:
             return None
@@ -480,7 +493,6 @@ def wait_for_prepare(data_dir, wait=PREPARE_WAIT):
 def take_opening(data_dir, now=None):
     """Starts the session with the recorded opening: it becomes the DJ line at once (its audio copied to the line's
     voice file) and is used up. Returns the line entry, or None when there is no usable recorded opening."""
-    import shutil
     now = time.time() if now is None else now
     ready = _opening_ready(data_dir, now)
     if not ready:
@@ -522,6 +534,14 @@ def prewarm(store, data_dir, client, tts=None, now=None, hour=None):
     upcoming = _find_track(tracks, by_case, path)
     if upcoming is None:
         return None
+    intro = os.path.join(data_dir, INTRO_FILE)
+    if os.path.exists(intro):
+        voice_path = os.path.join(data_dir, VOICE_FILE)
+        shutil.copyfile(intro, voice_path)
+        entry = {'id': next_line_id(data_dir), 'text': INTRO_TEXT, 'path': path,
+                 'at': time.time() if now is None else now, 'audio': voice_path}
+        write_json(os.path.join(data_dir, LINE_FILE), entry)
+        return entry
     hour = datetime.datetime.now().hour if hour is None else hour
     when = time.time() if now is None else now
     text = make_line(client, personal.History(store.plays(), when), None, upcoming, hour, when)

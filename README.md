@@ -42,7 +42,7 @@ Midnight 1.0.3 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.3-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). The newer Linux code in this repo has been tested on real hardware with a Linux Mint live boot. It is not in a release yet: the 1.0.3 `.deb` can crackle, and the source fixes that. It also moves Linux to the Rust engine and adds start on login and media keys. It adds phone sync too, which I haven't tried with a phone. Linux has no exclusive output.
+It needs a 64-bit system with glibc 2.39 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). The 1.0.3 `.deb` was rebuilt on December 22: it fixes the crackling, uses the Rust engine and adds start on login and media keys. It adds phone sync too, which I haven't tried with a phone. I tested this Linux code on real hardware with a Linux Mint live boot. If you installed 1.0.3 before that, add `--reinstall` to the command above. Linux has no exclusive output.
 
 ## Privacy
 

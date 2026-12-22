@@ -1,5 +1,11 @@
 #include "album_names.h"
 
+// icu.h is declared for Windows 10 only, so this file asks for that even in the Windows 7 build: HasIcu() below
+// makes sure nothing from it is called where the DLL is missing
+#undef _WIN32_WINNT
+#undef NTDDI_VERSION
+#define _WIN32_WINNT 0x0A00
+#define NTDDI_VERSION 0x0A000004
 #include <windows.h>
 #define UCHAR_TYPE wchar_t
 #include <icu.h>
@@ -9,6 +15,15 @@
 #pragma comment(lib, "icu.lib")
 
 namespace {
+
+// Windows 10 has icu.dll. Windows 7 does not: there, names are only lowercased and tidied, so two editions of an album
+// show apart instead of as one. (The Windows 7 build delay-loads it.)
+bool HasIcu()
+{
+    // only the copy in System32: a stray icu.dll beside the app or on PATH must not be picked up
+    static const bool found = LoadLibraryExW(L"icu.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) != nullptr;
+    return found;
+}
 
 template <class Transform>
 std::wstring TransformName(const std::wstring& name, Transform transform)
@@ -29,6 +44,8 @@ std::wstring TransformName(const std::wstring& name, Transform transform)
 
 std::wstring NormalizeName(const std::wstring& name)
 {
+    if (!HasIcu())
+        return name;
     UErrorCode status = U_ZERO_ERROR;
     const UNormalizer2* nfkc = unorm2_getNFKCInstance(&status);
     if (U_FAILURE(status))
@@ -40,13 +57,18 @@ std::wstring NormalizeName(const std::wstring& name)
 
 bool IsNameSpace(wchar_t ch)
 {
-    return u_isUWhiteSpace(ch) || (ch >= 0x1c && ch <= 0x1f);
+    return (HasIcu() ? u_isUWhiteSpace(ch) != 0 : iswspace(ch) != 0) || (ch >= 0x1c && ch <= 0x1f);
 }
 
 std::wstring LowerName(const std::wstring& name)
 {
     if (name.empty())
         return {};
+    if (!HasIcu()) {
+        std::wstring lower = name;
+        CharLowerBuffW(&lower[0], static_cast<DWORD>(lower.size()));
+        return lower;
+    }
     return TransformName(name, [&](wchar_t* out, int32_t capacity, UErrorCode* error) {
         return u_strToLower(out, capacity, name.data(), static_cast<int32_t>(name.size()), "", error);
     });
@@ -86,7 +108,7 @@ std::wstring AlbumKey(const std::wstring& album)
     if (album.empty())
         return {};
     std::wstring name = NormalizeName(album);
-    if (name.find_first_of(L"([") != std::wstring::npos) {
+    if (HasIcu() && name.find_first_of(L"([") != std::wstring::npos) {
         thread_local std::unique_ptr<URegularExpression, decltype(&uregex_close)> notes(ReleaseNotePattern(),
                                                                                        uregex_close);
         if (notes) {

@@ -627,11 +627,11 @@ class Dj(unittest.TestCase):
         self._seed_library(s, count=90)
         first = dj.fresh_set(s, self.dir.name, now=1_000_000_000, hour=14)
         second = dj.fresh_set(s, self.dir.name, now=1_000_000_000, hour=14)
-        self.assertEqual(len(first), 30)
-        self.assertEqual(len(second), 30)
+        self.assertEqual(len(first), 90)  # a set long enough to take the whole of this library
+        self.assertEqual(len(second), 90)
         self.assertNotEqual(first[0], second[0])
-        self.assertTrue(set(first[:10]).isdisjoint(second))
-        self.assertLess(len(set(first) & set(second)), 15)
+        # what was just heard goes to the back of the next set
+        self.assertTrue(set(first[:30]).isdisjoint(second[:30]))
 
     def test_fresh_set_small_library_fills_set_and_empty_keeps_home_tsv(self):
         empty = Store()
@@ -680,7 +680,7 @@ class Dj(unittest.TestCase):
             f.write(before_bytes + old_dj_bytes + after_bytes)
 
         picked = dj.fresh_set(s, self.dir.name, now=1_000_000_000, hour=14)
-        self.assertEqual(len(picked), 30)
+        self.assertEqual(len(picked), 36)  # the whole library: it is smaller than a set
         self.assertEqual(export.current_dj_set(home_path), picked)
         with open(home_path, 'rb') as f:
             raw = f.read()
@@ -703,16 +703,16 @@ class Dj(unittest.TestCase):
         self.assertTrue(raw2.startswith(b'P\tDJ\tdj\r\n'))
         self.assertTrue(raw2.endswith(before_bytes + after_bytes))
 
-    def test_fresh_set_caps_recent_at_forty_and_recovers_from_corrupt_sessions(self):
+    def test_fresh_set_remembers_three_whole_sets_and_recovers_from_corrupt_sessions(self):
         s = Store()
         self.addCleanup(s.close)
-        self._seed_library(s, count=57)
+        self._seed_library(s, count=200)
         self.write_file('dj_sessions.json', '{corrupt')
         sets = [dj.fresh_set(s, self.dir.name, now=1_000_000_000, hour=14) for _ in range(5)]
         saved = self.read_file('dj_sessions.json')
         self.assertEqual(saved['session'], 5)
-        self.assertEqual(len(saved['recent']), 40)
-        expected_recent = [p for subset in sets[1:] for p in subset[:10]]
+        self.assertEqual(len(saved['recent']), 90)
+        expected_recent = [p for subset in sets[-3:] for p in subset[:30]]
         self.assertEqual(saved['recent'], expected_recent)
 
     def test_fresh_set_prunes_stale_cache_entries_only(self):
@@ -800,6 +800,22 @@ class Dj(unittest.TestCase):
         prewarm_mock.assert_not_called()
         self.assertTrue(os.path.exists(os.path.join(self.dir.name, 'dj_ready')))
 
+
+class OwnIntro(unittest.TestCase):
+    def test_the_listeners_recording_opens_the_session_and_nothing_is_generated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            intro = os.path.join(folder, dj.INTRO_FILE)
+            with open(intro, 'wb') as f:
+                f.write(b'RIFF own intro')
+            with mock.patch.object(dj, 'first_dj_track', return_value='a.flac'), \
+                    mock.patch.object(dj, '_find_track', return_value={'id': 'a.flac'}), \
+                    mock.patch.object(dj, 'make_line', side_effect=AssertionError('generated')):
+                store = mock.Mock()
+                store.tracks.return_value = []
+                entry = dj.prewarm(store, folder, client=mock.Mock())
+            self.assertEqual(entry['text'], dj.INTRO_TEXT)
+            with open(entry['audio'], 'rb') as f:
+                self.assertEqual(f.read(), b'RIFF own intro')
 
 if __name__ == '__main__':
     unittest.main()
