@@ -79,7 +79,7 @@ The arrows icon in the playback bar, next to the volume slider, is **Open Mini-P
 
 ## Exclusive mode
 
-**Exclusive mode** is Windows only and off by default. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling, the preamp and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
+**Exclusive mode** is off by default. On Linux it's new and not yet tried on real hardware: pick a hardware (ALSA) output in Connect, and Midnight opens it directly at the song's own rate. If the card refuses, that song plays through shared output, and pausing gives the card back. The rest of this section is about Windows. Turn it on in Settings to use WASAPI exclusive output, which skips the Windows mixer. Crossfade, volume levelling, the preamp and the EQ pause while it's on. If your device takes none of the usual rates, Midnight plays that song through shared output.
 
 Some devices only take one rate. For example, my USB audio device only offers 48 kHz. When a song's own rate isn't accepted, Midnight resamples it to a rate the device does take (the same family first, like 88.2 kHz for a 44.1 kHz song, then 48 kHz) and stays in exclusive mode. Only if no rate fits does the song play through shared output.
 

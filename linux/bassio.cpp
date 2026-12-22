@@ -2,19 +2,34 @@
 
 #include <dirent.h>
 #include <cstring>
+#include <mutex>
 
 #include "bass.h"
 #include "bassmix.h"
 
 namespace bassio {
 
-std::vector<std::string> Devices()
+// The loudness scan reads tags on its own thread, while exclusive mode frees and reopens the device.
+static std::mutex lifetime;
+
+static bool Hardware(const BASS_DEVICEINFO& info)
 {
-    std::vector<std::string> names;
+    return info.driver && !strncmp(info.driver, "hw:", 3);
+}
+
+bool Hardware(int device)
+{
+    BASS_DEVICEINFO info;
+    return device > 0 && BASS_GetDeviceInfo(device, &info) && Hardware(info);
+}
+
+std::vector<Device> Devices()
+{
+    std::vector<Device> names;
     BASS_DEVICEINFO info;
     for (int i = 1; BASS_GetDeviceInfo(i, &info); ++i)
         if ((info.flags & BASS_DEVICE_ENABLED) && info.name)
-            names.emplace_back(info.name);
+            names.push_back({info.name, Hardware(info)});
     return names;
 }
 
@@ -29,22 +44,64 @@ int FindDevice(const std::string& name)
     return -1;
 }
 
-bool Init(int device, const std::string& pluginDir)
+// The output stream keeps no buffer of its own (edits must reach the very next block), so the device's is all that
+// covers a late wake-up. BASS's default (10 ms slices) crackled on real hardware.
+static void DeviceBuffer()
 {
-    // The output stream keeps no buffer of its own (edits must reach the very next block), so the device's is all that
-    // covers a late wake-up. BASS's default (10 ms slices) crackled on real hardware.
     BASS_SetConfig(BASS_CONFIG_DEV_PERIOD, 30);
     BASS_SetConfig(BASS_CONFIG_DEV_BUFFER, 150);
-    if (!BASS_Init(device, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY) {
-        // The ALSA default is not routed to the sound server on some systems (minimal installs, WSL): try the sound server itself.
-        bool started = false;
-        BASS_DEVICEINFO info;
-        for (int i = 1; !started && device == -1 && BASS_GetDeviceInfo(i, &info); ++i)
-            if ((info.flags & BASS_DEVICE_ENABLED) && info.name && (strstr(info.name, "PulseAudio") || strstr(info.name, "PipeWire")))
-                started = BASS_Init(i, 44100, 0, nullptr, nullptr);
-        if (!started)
-            return false;
+}
+
+// A hardware device in shared playback goes through dmix, so other programs keep their sound.
+static DWORD SharedFlags(int device) { return Hardware(device) ? BASS_DEVICE_DMIX : 0; }
+
+int NativeRate(const std::string& path)
+{
+    const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE);
+    if (!source)
+        return 0;
+    BASS_CHANNELINFO info;
+    const int rate = BASS_ChannelGetInfo(source, &info) ? int(info.freq) : 0;
+    Close(source);
+    return rate;
+}
+
+bool InitDirect(int device, int rate)
+{
+    const std::lock_guard lock(lifetime);
+    DeviceBuffer();
+    if (!Hardware(device) || rate <= 0 || !BASS_Init(device, rate, BASS_DEVICE_STEREO, nullptr, nullptr))
+        return false;
+    // Linux BASS may silently retry through dmix or negotiate a different rate.
+    BASS_INFO info;
+    if (BASS_GetInfo(&info) && !(info.initflags & BASS_DEVICE_DMIX) && info.freq == DWORD(rate) && info.speakers == 2)
+        return true;
+    BASS_Free();
+    return false;
+}
+
+bool InitShared(int device)
+{
+    const std::lock_guard lock(lifetime);
+    DeviceBuffer();
+    if (Hardware(device)) {
+        if (BASS_Init(device, 44100, BASS_DEVICE_DMIX, nullptr, nullptr) || BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
+            return true;
+        device = -1;
     }
+    if (BASS_Init(device, 44100, 0, nullptr, nullptr) || BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
+        return true;
+    // The ALSA default is not routed to the sound server on some systems (minimal installs, WSL): try the sound server itself.
+    BASS_DEVICEINFO info;
+    for (int i = 1; device == -1 && BASS_GetDeviceInfo(i, &info); ++i)
+        if ((info.flags & BASS_DEVICE_ENABLED) && info.name &&
+            (strstr(info.name, "PulseAudio") || strstr(info.name, "PipeWire")) && BASS_Init(i, 44100, 0, nullptr, nullptr))
+            return true;
+    return false;
+}
+
+void LoadPlugins(const std::string& pluginDir)
+{
     // flac, opus, aac/m4a, wavpack, ape and alac come as add-on libraries next to libbass.so
     if (DIR* dir = opendir(pluginDir.c_str())) {
         while (const dirent* entry = readdir(dir))
@@ -53,10 +110,13 @@ bool Init(int device, const std::string& pluginDir)
                 BASS_PluginLoad((pluginDir + "/" + entry->d_name).c_str(), 0);
         closedir(dir);
     }
-    return true;
 }
 
-void Free() { BASS_Free(); }
+void Free()
+{
+    const std::lock_guard lock(lifetime);
+    BASS_Free();
+}
 
 bool Fft(const float* stereo, int frames, float* bins)
 {
@@ -83,11 +143,13 @@ static loudness::Tags Tags(Stream source)
 
 bool Tagged(const std::string& path)
 {
+    const std::lock_guard lock(lifetime);
+    const bool borrowed = BASS_GetDevice() == DWORD(-1) && BASS_Init(0, 44100, 0, nullptr, nullptr);  // nothing is open
     const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_STREAM_DECODE);
-    if (!source)
-        return true;  // skip unreadable files
-    const bool tagged = Tags(source).Any();
+    const bool tagged = !source || Tags(source).Any();  // skip unreadable files
     Close(source);
+    if (borrowed)
+        BASS_Free();
     return tagged;
 }
 
@@ -136,8 +198,9 @@ Stream Output(int rate, Source& source)
 
 bool Move(Stream stream, int device)
 {
+    const std::lock_guard lock(lifetime);
     const auto old = BASS_GetDevice();
-    if (BASS_Init(device, 44100, 0, nullptr, nullptr))
+    if (BASS_Init(device, 44100, SharedFlags(device), nullptr, nullptr))
         device = int(BASS_GetDevice());
     else if (BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
         return device == -1 || DWORD(device) == old;

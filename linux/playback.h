@@ -9,7 +9,7 @@
 #include <deque>
 #include <QDataStream>
 
-std::array<float, 32> SpectrumLevels(const std::array<float, 4096 * 2>& stereo);
+std::array<float, 32> SpectrumLevels(const std::array<float, 4096 * 2>& stereo, int rate = 44100);
 
 struct Effects {
     static constexpr int N = midnight_audio::kPoints;
@@ -54,7 +54,7 @@ public:
 
 private:
     using Frame = std::int64_t;
-    static constexpr int capacity = 2 * 44100;
+    int capacity = 2 * 44100;
     std::vector<float> samples = std::vector<float>(2 * capacity);
     std::vector<float> outgoing = std::vector<float>(2 * capacity);
     std::deque<Section> sections;
@@ -94,8 +94,21 @@ private:
     }
 
 public:
-    static constexpr int ahead = 44100 * 3 / 2;
+    int ahead = 44100 * 3 / 2;
     static constexpr int rate = 44100;
+    int frequency = rate;  // of the stream; another rate only in exclusive mode, which skips all processing
+
+    // Keeps the look-ahead the same length in time. Only while no stream is running.
+    void SetRate(int hz)
+    {
+        if (hz == frequency)
+            return;
+        frequency = hz;
+        capacity = 2 * hz;
+        ahead = hz * 3 / 2;
+        samples.assign(2 * capacity, 0.f);
+        outgoing.assign(2 * capacity, 0.f);
+    }
 
     void Reset()
     {
@@ -141,7 +154,7 @@ public:
     double VoicePosition()
     {
         std::lock_guard lock(mutex);
-        return spoken < voice.size() ? double(spoken) / (2 * rate) : -1;
+        return spoken < voice.size() ? double(spoken) / (2 * frequency) : -1;
     }
 
     Frame Cursor()

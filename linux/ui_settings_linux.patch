@@ -27,25 +27,22 @@
              View::Nav::ToggleDither, {Action::ChangeSound}, panelW);
          SettingsSectionLabel(L"Equalizer");
          v.setting_equalizer_rect_ = SettingToggleRow(
-@@ -508,16 +508,6 @@
-         return;
-     }
+@@ -510,11 +510,12 @@
      SettingsSectionLabel(L"Playback");
--    if (v.settings_.ownPlayer) {
--        const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
+     if (v.settings_.ownPlayer) {
+         const bool exclusiveFallback = v.settings_.exclusive && !v.settings_.exclusiveActive && v.now_.state == 2;
 -        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
--            exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
--            L"Other apps are silent while this is on";
--        v.setting_exclusive_rect_ = SettingToggleRow(
++        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Pick a hardware (ALSA) output first" :
+             exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
+             L"Other apps are silent while this is on";
+         v.setting_exclusive_rect_ = SettingToggleRow(
 -            L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
--            View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
--            v.settings_.exclusiveAvailable && !exclusiveFallback);
--    }
-     v.setting_crossfade_rect_ = SettingToggleRow(
-         L"Crossfade", effects ? L"Fades one song into the next" : L"Paused in exclusive mode",
-         v.settings_.crossfade, effects,
-@@ -623,9 +613,9 @@
-              RectF(card.X + 16.0f, card.Y + 32.0f, panelW - 140.0f, 18.0f), StringAlignmentNear, StringAlignmentCenter);
++            L"Exclusive mode", exclusiveHint, v.settings_.exclusive,
++            v.settings_.exclusiveAvailable || v.settings_.exclusive,
+             View::Nav::ToggleExclusive, {Action::ChangeSound}, panelW,
+             v.settings_.exclusiveAvailable && !exclusiveFallback);
+     }
+@@ -624,7 +625,7 @@
          ActionPill(L"Change", card.GetRight() - 100.0f, card.Y + 14.0f, 84.0f, 32.0f, View::Nav::ToggleConnectPanel, {});
          y += 78;
          SettingsSectionLabel(L"System");
@@ -54,7 +51,6 @@
                           View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
      }
      y += 10;
-     ScrobbleSection(panelW);
 --- a/plugin/ui_home.cpp
 +++ b/plugin/ui_home.cpp
 @@ -60,8 +60,9 @@
