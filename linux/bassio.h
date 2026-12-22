@@ -13,6 +13,7 @@ std::vector<std::string> Devices();           // names of the usable outputs
 int FindDevice(const std::string& name);      // BASS device number; -1 is the system default
 bool Init(int device, const std::string& pluginDir);  // (re)starts BASS on that output and loads the format add-ons found in pluginDir
 void Free();
+bool Fft(const float* stereo, int frames, float* bins);
 
 Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags = nullptr);
 bool Tagged(const std::string& path);

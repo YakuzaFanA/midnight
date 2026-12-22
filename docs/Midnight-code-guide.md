@@ -1,6 +1,6 @@
 # Midnight: how the code works
 
-Midnight is a music player in two parts: the app (C++) and an engine that learns your taste. The engine is Rust on Windows and Python on Linux. `linux/` holds an early Linux port of the app. The phone app is not in this repo. The engine has the PC side of phone sync.
+Midnight is a music player in two parts: the app (C++) and an engine that learns your taste. The engine is Rust on Windows and Linux. `linux/` holds an early Linux port of the app. The phone app is not in this repo. The engine has the PC side of phone sync.
 
 ## Folders
 
@@ -8,8 +8,8 @@ Midnight is a music player in two parts: the app (C++) and an engine that learns
 |---|---|
 | `app/` | The standalone Windows app: window, audio, playlist and player state |
 | `plugin/` | The screen (`ui_view.h` and the sources in `ui_sources.bat`), the glue to the player (`ui_host.*`), file reading and saving (`ui_files.cpp`), Discord status |
-| `rust/` | The Windows engine, built as `midnight_taste.dll`. See `rust/README.md` |
-| `engine/` | The same engine in Python, used on Linux, plus the DJ voice |
+| `rust/` | The engine, built as `midnight_taste.dll` (`libmidnight_taste.so` on Linux). See `rust/README.md` |
+| `engine/` | The older Python engine, used when the Rust library is missing, plus the DJ voice |
 | `installer/` | `pack.py` builds the zip and the Setup exe; `midnight.iss` is the installer script |
 | `linux/` | The Linux port. It reuses `app/` and `plugin/` through small patch files and adds its own window (`win_window.cpp`, Qt 6), audio (`audio.cpp` and `bassio.cpp`, BASS in a child process), and `package.sh`, which builds the `.deb`. See `linux/NOTES.md` |
 | `vendor/` | Third-party libraries (BASS audio). Never edited in place |
@@ -62,7 +62,7 @@ The app, player tests, UI tests and stress tests share the list of view sources 
 
 ## The engine
 
-This section names the Python files. Windows runs the Rust file of the same name in `rust/src/`. Linux, and a Windows build without the DLL, run the Python.
+This section names the Python files. The app runs the Rust file of the same name in `rust/src/`, and the Python only when the library is missing. The mixes have moved on in Rust, so the two no longer match there.
 
 The app starts `engine/sync.py` in the background. One run does this, in order:
 

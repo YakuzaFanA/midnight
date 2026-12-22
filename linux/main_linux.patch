@@ -25,25 +25,28 @@
                        &maximized) == 5 &&
              r.right - r.left >= 400 && r.bottom - r.top >= 300 && MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
              place.rcNormalPosition = r;
-@@ -51,9 +46,6 @@
+@@ -51,9 +46,8 @@
      void Focus() override { ::SetFocus(handle); }
      void Invalidate() override { InvalidateRect(handle, nullptr, FALSE); }
  } g_window;
 -
 -// "Start with Windows" is the usual per-user Run entry
 -const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
++bool StartOnLogin();
++void SetStartOnLogin(bool enabled);
  
  struct Host : midnight::AppHost {
      std::function<void(midnight::PlayerEvent, int)> eventHandler;
-@@ -86,7 +78,6 @@
+@@ -86,7 +80,7 @@
          s.dither = g_player->settings.dither;
          s.eqCount = g_player->settings.eqCount;
          s.autoPreamp = g_player->settings.autoPreamp;
 -        s.startWithWindows = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
++        s.startWithWindows = StartOnLogin();
      }
      void ApplySettings(const SettingsState& s) override
      {
-@@ -108,16 +99,6 @@
+@@ -108,16 +102,7 @@
          g_player->ApplySettings();
          if (exclusiveChanged)
              g_player->Save();
@@ -57,27 +60,11 @@
 -        } else if (!s.startWithWindows && now.startWithWindows) {
 -            RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Midnight");
 -        }
++        SetStartOnLogin(s.startWithWindows);
      }
      std::array<float, 32> Spectrum() override { return g_player->Spectrum(); }
      int Waveform(float* stereo, int frames) override { return g_player->Waveform(stereo, frames); }
-@@ -128,16 +109,10 @@
-         return ready;
-     }
- 
--    // From the player to Midnight, and on to Windows' media controls
-     void DispatchEvent(midnight::PlayerEvent event, int param)
-     {
-         if (eventHandler)
-             eventHandler(event, param);
--        if (event == midnight::PlayerEvent::StreamStart || event == midnight::PlayerEvent::StreamStartSubtrack ||
--            event == midnight::PlayerEvent::StateChanged || event == midnight::PlayerEvent::TrackInfoChanged) {
--            PlaylistEntry* song = g_player->current();
--            media_controls::Update(song ? g_player->Info(song->path) : TrackItem{}, (int)g_player->State());
--        }
-     }
- } g_host;
- 
-@@ -230,7 +205,9 @@
+@@ -230,7 +215,9 @@
          g_player->TagsReady();
          return 0;
      case kMediaMessage:
@@ -88,7 +75,7 @@
              g_player->Next();
          else if (wParam == media_controls::kPrevious)
              g_player->Previous();
-@@ -244,7 +221,6 @@
+@@ -244,7 +231,6 @@
          if (wParam) {  // Windows ends the app right after this: close the normal way first
              DestroyWindow(hwnd);
              Shutdown();
@@ -96,7 +83,7 @@
          }
          return 0;
      case WM_DESTROY: {
-@@ -252,11 +228,14 @@
+@@ -252,11 +238,14 @@
          GetWindowPlacement(hwnd, &place);
          const RECT& r = place.rcNormalPosition;
          wchar_t text[80];
@@ -112,7 +99,7 @@
          PostQuitMessage(0);
          return 0;
      }
-@@ -266,79 +245,4 @@
+@@ -266,79 +255,4 @@
  
  }  // namespace
  

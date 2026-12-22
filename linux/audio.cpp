@@ -14,7 +14,6 @@
 #include <QTimer>
 #include <QtEndian>
 #include <cmath>
-#include <complex>
 #include <deque>
 #include <limits>
 #include <numbers>
@@ -25,7 +24,6 @@
 namespace {
 QString cacheFile;
 constexpr int kRate = Playback::rate;
-constexpr int kFft = 2048;
 constexpr int kHistoryMs = 650;  // maximum visualizer delay plus 150 ms of samples
 
 bool ReadableAudio(const std::wstring& path)
@@ -830,9 +828,6 @@ struct Audio::Impl {
                 ++copied;
             }
         }
-        const float gain = silent ? 0.f : volume;
-        for (int i = 0; i < frames * 2; ++i)
-            stereo[i] *= gain;
         return copied ? frames : 0;
     }
 };
@@ -998,45 +993,43 @@ void Audio::SetPreamp(float db, bool automatic)
     impl_->Configure();
 }
 void Audio::SetSpectrumDelay(int ms) { impl_->delay = std::clamp(ms, -100, 500); }
-int Audio::Waveform(float* stereo, int frames) const { return impl_->Samples(stereo, frames, 0); }
+int Audio::Waveform(float* stereo, int frames) const
+{
+    const int got = impl_->Samples(stereo, frames, 0);
+    const float gain = impl_->silent ? 0.f : impl_->volume;
+    for (int i = 0; i < got * 2; ++i)
+        stereo[i] *= gain;
+    return got;
+}
+
+std::array<float, Audio::kSpectrum> SpectrumLevels(const std::array<float, 4096 * 2>& stereo)
+{
+    std::array<float, Audio::kSpectrum> levels{};
+    float fft[2048];
+    // All three windows end together in the rendered history, unlike the forward reads in app/audio.cpp.
+    constexpr int windows[][3] = {{4096, 0, 12}, {2048, 12, 20}, {1024, 20, 32}};
+    for (const auto& [size, firstBand, end] : windows) {
+        if (!bassio::Fft(stereo.data() + (4096 - size) * 2, size, fft))
+            return {};
+        auto bin = [&](int edge) { return 50 * std::pow(320.0, double(edge) / Audio::kSpectrum) * size / kRate; };
+        const int half = size / 2;
+        for (int i = firstBand; i < end; ++i) {
+            int first = std::clamp((int)std::lround(bin(i)), 1, half - 1);
+            int last = std::clamp((int)std::lround(bin(i + 1)), first + 1, half);
+            double peak = *std::max_element(fft + first, fft + last);
+            double db = 20 * std::log10(peak + 1e-6) + 0.8 * i;
+            levels[i] = (float)std::pow(std::clamp((db + 60) / 50, 0.0, 1.0), 1.6);
+        }
+    }
+    return levels;
+}
 
 std::array<float, Audio::kSpectrum> Audio::Spectrum() const
 {
-    std::array<float, kSpectrum> bars{};
-    std::array<float, kFft * 2> stereo;
-    if (!impl_->Samples(stereo.data(), kFft, impl_->delay))
-        return bars;
-
-    constexpr double pi = std::numbers::pi;
-    std::array<std::complex<float>, kFft> bins;
-    for (unsigned i = 0, reverse = 0; i < kFft; ++i) {
-        const float mono = 0.5f * (stereo[i * 2] + stereo[i * 2 + 1]);
-        bins[reverse] = mono * float(0.5 - 0.5 * std::cos(2 * pi * i / (kFft - 1)));
-        unsigned bit = kFft / 2;
-        while (bit && (reverse & bit)) {
-            reverse ^= bit;
-            bit >>= 1;
-        }
-        reverse ^= bit;
-    }
-    for (int span = 2; span <= kFft; span *= 2) {
-        for (int phase = 0; phase < span / 2; ++phase) {
-            auto turn = std::polar(1.0f, float(-2 * pi * phase / span));
-            for (int i = phase; i < kFft; i += span) {
-                auto odd = bins[i + span / 2] * turn;
-                bins[i + span / 2] = bins[i] - odd;
-                bins[i] += odd;
-            }
-        }
-    }
-    for (int band = 0; band < kSpectrum; ++band) {
-        const auto edge = [](int i) { return int(std::lround(50 * std::pow(320.0, double(i) / kSpectrum) * kFft / kRate)); };
-        const int first = edge(band), last = std::max(first + 1, edge(band + 1));
-        for (int bin = first; bin < last; ++bin)
-            bars[band] = std::max(bars[band], std::abs(bins[bin]) * (4.0f / kFft));
-        bars[band] = std::clamp(bars[band] * 1.5f, 0.0f, 1.0f);  // a little livelier than the raw level
-    }
-    return bars;
+    std::array<float, 4096 * 2> stereo;
+    if (!impl_->Samples(stereo.data(), 4096, impl_->delay))
+        return {};
+    return SpectrumLevels(stereo);
 }
 
 std::vector<std::wstring> Audio::Devices() const { return impl_->names; }

@@ -25,6 +25,8 @@ const SKIP_STREAK_COUNT: usize = 3;
 const SKIP_STREAK_DAYS: f64 = 14.0;
 const SKIP_STREAK_FACTOR: f64 = 0.2;
 const REPLAY_DAYS: f64 = 7.0;
+// a skipped song sits out this long, then gets another chance
+const SKIP_BENCH_DAYS: f64 = 5.0;
 const REPLAY_BONUS: f64 = 0.5;
 const CAUGHT_BONUS: f64 = 0.5;
 const ARTIST_DEPTH_K: f64 = 12.0;
@@ -1423,6 +1425,23 @@ pub fn python_sum(values: impl Iterator<Item = f64>) -> f64 {
     total + lost
 }
 
+/// Songs skipped in the last SKIP_BENCH_DAYS, with every copy of each.
+fn benched_ids(tracks: &[Track], plays: &[Play], now: f64) -> HashSet<String> {
+    let lately: HashSet<&str> = plays
+        .iter()
+        .filter(|p| now - p.at < SKIP_BENCH_DAYS * 86400.0 && play_weight(p.listened, p.duration) < 0.0)
+        .map(|p| p.track_id.as_str())
+        .collect();
+    let songs: HashSet<(String, String)> =
+        tracks.iter().filter(|t| lately.contains(t.id.as_str())).filter_map(song_key).collect();
+    tracks
+        .iter()
+        .filter(|t| lately.contains(t.id.as_str()) || song_key(t).is_some_and(|k| songs.contains(&k)))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+#[derive(Default)]
 pub struct PickOptions {
     pub hour: Option<i64>,
     pub reserve_explore: bool,
@@ -1432,10 +1451,13 @@ pub struct PickOptions {
     pub extra: HashMap<String, f64>,
     pub smooth: bool,
     pub explore_ratio: f64,
+    /// a Daily Mix: skipped songs sit out only for a while, and a skipped artist or genre only lowers the score
+    pub daily: bool,
 }
 
 pub struct Taste {
     pub tracks: Vec<Track>,
+    benched: HashSet<String>,
     pub plays: usize,
     pub track: HashMap<String, f64>,
     pub artist: HashMap<String, f64>,
@@ -1465,8 +1487,10 @@ impl Taste {
         }
         let hour_moods = hourly_mood_profile(&tracks, &plays, now);
         let (genre_priors, preferred_bpm, hour_bpm) = build_priors(&tracks, &plays, now);
+        let benched = benched_ids(&tracks, &plays, now);
         Taste {
             tracks,
+            benched,
             plays: plays.len(),
             play_list: plays,
             track: a.track,
@@ -1498,6 +1522,11 @@ impl Taste {
         } else {
             python_sum(genres.iter().map(|g| self.genre_of(g))) / genres.len() as f64
         }
+    }
+    /// What keeps a song out of a Daily Mix: rated low, or skipped lately. After SKIP_BENCH_DAYS a skipped song is
+    /// back there, only scoring lower.
+    pub fn sits_out(&self, t: &Track) -> bool {
+        (self.benched.contains(&t.id) && self.affinity(&t.id) < 0.0) || t.rating.is_some_and(|r| r < 3.0)
     }
     pub fn disliked(&self, t: &Track) -> bool {
         self.affinity(&t.id) < 0.0 || t.rating.is_some_and(|r| r < 3.0)
@@ -1626,6 +1655,7 @@ impl Taste {
                 extra,
                 smooth: true,
                 explore_ratio: EXPLORE_RATIO,
+                daily: false,
             },
         )
     }
@@ -1679,9 +1709,10 @@ impl Taste {
             if favs.is_empty() { 0 } else { (target as i64 - explore_slots.len() as i64).min(fav_share as i64) };
         let fav_slots = reserve_slots(target, fav_target, &explore_slots);
 
-        let core = keep(&|t| !self.disliked(t) && !self.group_disliked(t));
-        let neutral = keep(&|t| !self.disliked(t));
-        let last_resort = keep(&|t| self.disliked(t));
+        let out = |t: &Track| if o.daily { self.sits_out(t) } else { self.disliked(t) };
+        let core = keep(&|t| !out(t) && (o.daily || !self.group_disliked(t)));
+        let neutral = keep(&|t| !out(t));
+        let last_resort = keep(&|t| out(t));
 
         let cap = match o.artist_cap {
             Some(c) => c.max(1),

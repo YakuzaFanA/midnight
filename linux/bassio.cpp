@@ -31,6 +31,10 @@ int FindDevice(const std::string& name)
 
 bool Init(int device, const std::string& pluginDir)
 {
+    // The output stream keeps no buffer of its own (edits must reach the very next block), so the device's is all that
+    // covers a late wake-up. BASS's default (10 ms slices) crackled on real hardware.
+    BASS_SetConfig(BASS_CONFIG_DEV_PERIOD, 30);
+    BASS_SetConfig(BASS_CONFIG_DEV_BUFFER, 150);
     if (!BASS_Init(device, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY) {
         // The ALSA default is not routed to the sound server on some systems (minimal installs, WSL): try the sound server itself.
         bool started = false;
@@ -53,6 +57,20 @@ bool Init(int device, const std::string& pluginDir)
 }
 
 void Free() { BASS_Free(); }
+
+bool Fft(const float* stereo, int frames, float* bins)
+{
+    // The real output belongs to the child. Use the same BASS windows here without opening a sound device.
+    static const auto stream = [] {
+        if (!BASS_Init(0, 44100, 0, nullptr, nullptr) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY)
+            return HSTREAM(0);
+        return BASS_StreamCreate(44100, 2, BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE, STREAMPROC_PUSH, nullptr);
+    }();
+    const DWORD flag = frames == 4096 ? BASS_DATA_FFT4096 : frames == 2048 ? BASS_DATA_FFT2048 : BASS_DATA_FFT1024;
+    const DWORD bytes = frames * 2 * sizeof(float);
+    return stream && BASS_StreamPutData(stream, stereo, bytes) != DWORD(-1) &&
+           BASS_ChannelGetData(stream, bins, flag) == bytes;
+}
 
 static loudness::Tags Tags(Stream source)
 {

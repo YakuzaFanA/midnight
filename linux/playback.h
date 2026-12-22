@@ -9,6 +9,8 @@
 #include <deque>
 #include <QDataStream>
 
+std::array<float, 32> SpectrumLevels(const std::array<float, 4096 * 2>& stereo);
+
 struct Effects {
     static constexpr int N = midnight_audio::kPoints;
     std::array<float, N> hz = midnight_audio::DefaultHz(), q = midnight_audio::DefaultQ(), gain{};

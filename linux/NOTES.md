@@ -12,7 +12,7 @@ AIMP_SDK_CPP=/path/to/sdk/Sources/Cpp bash linux/build.sh
 
 Use the x86_64 [BASSmix archive](https://www.un4seen.com/files/bassmix24-linux.zip) for resampling and channel mixing. Copy `bassmix.h`, `libbassmix.so` and `bassmix.txt` into the same `linux/bass/` directory. Packaging also needs `bass.txt`. These third-party files stay outside Git.
 
-The build reads the UI list from `plugin/ui_sources.bat`, adds the same album-name helper as the desktop build and applies patches only to copies in `linux/out/`. The Qt window uses the shared desktop host. Qt handles Unicode album keys, Figtree, painting and file dialogs. The engine runs with system Python 3. Keep the scripts and patches LF-only.
+The build also needs Rust and Cargo on PATH, and uses Qt DBus and moc from Qt 6 base. It reads the UI list from `plugin/ui_sources.bat` and applies patches only to copies in `linux/out/`. Keep the scripts and patches LF-only.
 
 Output binary: `linux/out/midnight`. To build a `.deb` into `linux/dist/`:
 
@@ -25,7 +25,8 @@ The default amd64 package is `linux/dist/midnight_1.0.3_amd64.deb`. Packaging im
 ## Runtime and checks
 
 - Data directory defaults to `$XDG_DATA_HOME/Midnight` or `~/.local/share/Midnight` (override with `MIDNIGHT_DATA`).
-- Engine discovery checks `../../engine` relative to the binary, `../share/midnight`, and `/usr/share/midnight`, writing `engine_path.txt` on first run unless a valid one already exists.
+- Midnight loads `libmidnight_taste.so` beside the executable or in `../lib/midnight`. Without it, Python handles the jobs and the phone button stays hidden because the Python certificate generator requires Windows.
+- The DJ always uses Python 3. Script discovery checks `../../engine` relative to the binary, `../share/midnight`, and `/usr/share/midnight`, writing `engine_path.txt` on first run unless a valid one already exists.
 - Figtree fonts load from `fonts/` beside the binary or `/usr/share/midnight/fonts/`.
 - Self-tests (offscreen and generated audio/sample data):
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --make-sample /tmp/midnight-sample`

@@ -17,7 +17,7 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 - Discord Rich Presence, which shows what you're playing (a setting turns it off).
 - A small always-on-top mini-player.
 - A DJ that introduces songs from facts in your own history. It is not in the download yet; you can run it from source with a local voice setup.
-- Phone sync with the Android app over your home network (Windows only for now).
+- Phone sync with the Android app over your home network (Windows; in the Linux source too, not tried with a phone yet).
 
 ![Full-screen lyrics](docs/img/lyrics.png)
 
@@ -42,7 +42,7 @@ Midnight 1.0.3 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.3-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). I have only tested it in a Linux Mint 22 VM and Ubuntu 24.04 under WSL, not on real hardware yet. Known gaps: phone sync and exclusive output don't work on Linux,. The release notes list everything.
+It needs a 64-bit system with glibc 2.38 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). The newer Linux code in this repo has been tested on real hardware with a Linux Mint live boot. It is not in a release yet: the 1.0.3 `.deb` can crackle, and the source fixes that. It also moves Linux to the Rust engine and adds start on login and media keys. It adds phone sync too, which I haven't tried with a phone. Linux has no exclusive output.
 
 ## Privacy
 
@@ -62,8 +62,8 @@ See [docs/Midnight-how-it-works.md](docs/Midnight-how-it-works.md) for the scori
 |---|---|
 | `app/` | The Windows app: window, audio, player |
 | `plugin/` | The screen and the code around it |
-| `rust/` | The Windows engine: library, taste, mixes, lyrics, covers, sync, scrobbling, phone sync |
-| `engine/` | Python: the same engine for Linux, and the DJ |
+| `rust/` | The engine: library, taste, mixes, lyrics, covers, sync, scrobbling, phone sync |
+| `engine/` | Python: the DJ, and the fallback when the Rust engine is missing |
 | `installer/` | Builds the Setup exe and the zip |
 | `linux/` | The Linux port: Qt 6 window, BASS audio, and the `.deb` packaging |
 

@@ -212,7 +212,7 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     const auto spectrum = a.Spectrum();
     const auto peak = std::max_element(spectrum.begin(), spectrum.end());
     const auto band = peak - spectrum.begin();
-    ok &= Check(*peak > 0.05f && band >= 11 && band <= 13, "spectrum finds the 440 Hz tone", double(band));
+    ok &= Check(*peak > 0.5f && band >= 11 && band <= 13, "spectrum finds the 440 Hz tone", double(band));
     a.Pause();
     Wait(400);  // BASS's position keeps settling for about 0.25 s after a pause
     const double p1 = a.Position();
@@ -454,6 +454,26 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     return ok;
 }
 
+static bool CheckSpectrum()
+{
+    std::array<float, 4096 * 2> samples;
+    for (int i = 0; i < 4096; ++i)
+        samples[2 * i] = samples[2 * i + 1] = float(0.05 * std::sin(2 * std::numbers::pi * 440 * i / Playback::rate));
+    auto levels = SpectrumLevels(samples);
+    const auto peak = std::max_element(levels.begin(), levels.end());
+    bool ok = Check(peak - levels.begin() == 12 && *peak > 0.5f && levels[28] < 0.01f, "quiet 440 Hz peak", *peak);
+    std::uint32_t seed = 17;
+    for (int i = 0; i < 4096; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        samples[2 * i] = samples[2 * i + 1] = float((seed / 2147483648.0 - 1) * 0.05);
+    }
+    levels = SpectrumLevels(samples);
+    double mean = 0;
+    for (float value : levels)
+        mean += value / levels.size();
+    return Check(mean > 0.10 && mean < 0.35 && levels[31] > levels[0], "quiet noise mean", mean) && ok;
+}
+
 static bool CheckClicks(FixtureWindow& window, View& view)
 {
     const auto send = [&](QEvent::Type type, const RECT& rect) {
@@ -467,6 +487,8 @@ static bool CheckClicks(FixtureWindow& window, View& view)
         send(QEvent::MouseButtonRelease, rect);
     };
     window.grab();
+    if (IsRectEmpty(&view.phone_sync_btn_rect()) == RustEngineAvailable())
+        return false;
     if (!QFontDatabase::families().contains("Figtree")) {
         qCritical("Figtree font did not load");
         return false;
@@ -674,7 +696,7 @@ int main(int argc, char** argv)
     }
     if (mode == "--test-click") {
         FixtureWindow window(view);
-        const bool ok = CheckClicks(window, view);
+        const bool ok = CheckSpectrum() && CheckClicks(window, view);
         std::printf("%s home window click and visualizer test\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;
     }
@@ -685,7 +707,7 @@ int main(int argc, char** argv)
     const QString output = args.at(2);
     const bool layout = view.page() == View::Page::Home && !view.effective_library_collapsed() &&
                         view.top_bar_rect().top == 8 && view.top_bar_rect().right == 1272 &&
-                        !IsRectEmpty(&view.home_add_rect()) && IsRectEmpty(&view.phone_sync_btn_rect()) &&
+                        !IsRectEmpty(&view.home_add_rect()) && !IsRectEmpty(&view.phone_sync_btn_rect()) == RustEngineAvailable() &&
                         view.home_show_all_rects().size() >= 2 &&
                         view.library_chip_rects().size() == 4;
     const bool painted = frame.pixelColor(0, 0) == QColor(8, 13, 31) &&

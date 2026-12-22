@@ -28,12 +28,12 @@ If a task seems to need one of these, stop and ask. Only the maintainer edits th
 |---|---|
 | `app/` | The Windows app: window, audio (BASS), player |
 | `plugin/` | The screen (`ui_view.h` and the `ui_*.cpp` files in `ui_sources.bat`, grouped by feature; the map is in `docs/Midnight-code-guide.md`) and its host code (`ui_host.*`, `ui_files.cpp`); C++ with GDI+ |
-| `rust/` | The Windows engine (`midnight_taste.dll`); keep its results the same as `engine/` (check with `rust/compare/`) |
-| `engine/` | Python: the same engine for Linux, plus the DJ. Standard library, plus pykakasi if it is installed |
+| `rust/` | The engine on Windows and Linux. New engine work goes here; its mixes no longer match `engine/` |
+| `engine/` | Python: the DJ, and the fallback without the Rust library. Standard library, plus pykakasi if it is installed |
 | `installer/` | Builds the Setup exe and the portable zip (`pack.py`) |
 | `docs/` | How it works |
 
-The Android app is not in this repo. It is written in Kotlin and does not use `engine/`. Linux and the DJ do, so keep it working and keep `rust/` matching it.
+The Android app is not in this repo. It is written in Kotlin and does not use `engine/`. The DJ does, so keep it working.
 
 ## Build and test
 

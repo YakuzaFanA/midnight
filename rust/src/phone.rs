@@ -918,6 +918,20 @@ fn code_proof(code: &str, pin: &[u8], message: &str) -> Result<String> {
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn phone_keeps_its_private_certificate() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("midnight-phone-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (_, fingerprint) = tls(&dir).unwrap();
+    let pem = dir.join("phone_sync.pem");
+    assert_eq!(std::fs::metadata(&pem).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(tls(&dir).unwrap().1, fingerprint);
+    std::fs::remove_file(pem).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 /// The server's TLS settings and the fingerprint of its certificate, which is made once and then kept.
 fn tls(folder: &Path) -> Result<(Arc<rustls::ServerConfig>, Vec<u8>)> {
     let pem = folder.join("phone_sync.pem");

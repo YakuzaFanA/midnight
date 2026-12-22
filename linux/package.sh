@@ -11,9 +11,7 @@ arch=$(dpkg --print-architecture)
 dist=linux/dist
 deb="$dist/midnight_${version}_${arch}.deb"
 
-if [[ ! -x linux/out/midnight || ! -f linux/out/libbassmix.so || -n "${AIMP_SDK_CPP:-}" ]]; then
-    bash linux/build.sh
-fi
+bash linux/build.sh
 
 stage=$(mktemp -d /tmp/midnight-pkg.XXXXXX)
 chmod 0755 "$stage"
@@ -36,6 +34,27 @@ install -d -m 0755 \
 
 install -m 0755 linux/out/midnight "$stage/usr/bin/midnight"
 strip --strip-unneeded "$stage/usr/bin/midnight"
+install -m 0644 linux/out/libmidnight_taste.so "$stage/usr/lib/midnight/"
+notices="$stage/usr/share/doc/midnight/THIRD-PARTY-RUST.txt"
+python3 -IB - > "$notices" <<'PYTHON'
+import json
+from pathlib import Path
+import subprocess
+
+found = json.loads(subprocess.check_output(
+    ['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', 'x86_64-unknown-linux-gnu'],
+    cwd='rust'))
+print('The parts built into libmidnight_taste.so (SQLite, inside rusqlite, is in the public domain).')
+for package in sorted(found['packages'], key=lambda p: (p['name'], p['version'])):
+    if package['source'] is None:
+        continue
+    print(f"\n{'=' * 78}\n{package['name']} {package['version']}: {package['license']}\n{package['repository'] or ''}")
+    for path in sorted(Path(package['manifest_path']).parent.iterdir()):
+        if path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE')) and path.is_file():
+            print(f"\n--- {path.name}\n{path.read_text(encoding='utf-8', errors='replace')}")
+PYTHON
+grep -q '^rusqlite ' "$notices"
+grep -q '^--- LICENSE' "$notices"
 # BASS is closed source: shipped as it is, not stripped
 install -m 0644 linux/out/libbass*.so "$stage/usr/lib/midnight/"
 install -m 0644 linux/bass/bass.txt "$stage/usr/share/doc/midnight/bass.txt"
@@ -116,9 +135,14 @@ Files: usr/bin/midnight
 Copyright: 2026 Midnight Authors
 License: Expat
 Comment: Dynamically links Qt 6 libraries (Qt6Core, Qt6Gui, Qt6Widgets,
- Qt6Multimedia) provided by the system under the GNU LGPL v3
+ Qt6Multimedia, Qt6DBus) provided by the system under the GNU LGPL v3
  (/usr/share/common-licenses/LGPL-3), plays sound through the BASS library (see below), and uses system
  Python 3 and FFmpeg at runtime.
+
+Files: usr/lib/midnight/libmidnight_taste.so
+Copyright: 2026 Midnight Authors
+License: Expat
+Comment: See THIRD-PARTY-RUST.txt for the bundled crates and their licences.
 
 Files: usr/lib/midnight/libbass*.so
 Copyright: Un4seen Developments Ltd
@@ -206,7 +230,8 @@ Package: midnight
 Architecture: any
 Description: Midnight music player
 EOF
-shlibs_out=$(cd "$shlib_dir" && dpkg-shlibdeps -O --ignore-missing-info -l"$stage/usr/lib/midnight" -e"$stage/usr/bin/midnight")
+shlibs_out=$(cd "$shlib_dir" && dpkg-shlibdeps -O --ignore-missing-info -l"$stage/usr/lib/midnight" \
+    -e"$stage/usr/bin/midnight" -e"$stage/usr/lib/midnight/libmidnight_taste.so")
 shlibs_depends=${shlibs_out#shlibs:Depends=}
 test -n "$shlibs_depends"
 

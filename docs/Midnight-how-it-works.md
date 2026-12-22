@@ -6,7 +6,7 @@ Here is how Midnight scores songs and builds mixes. Everything here runs on your
 
 - The Windows app is C++ with Win32 and GDI+ for the screen, and BASS for the audio.
 - The Linux version uses the same screen code on top of Qt 6, and BASS for the audio too. It plays through BASS in a separate process, so a stuck sound server can't freeze the window.
-- The engine keeps your library and play history in a local SQLite file. It is written in Rust on Windows and Python on Linux.
+- The engine keeps your library and play history in a local SQLite file. It is written in Rust.
 - The recommendations are just scoring rules that run on your computer. There's no model deciding what you hear.
 
 ## How it learns what you like
@@ -50,14 +50,16 @@ A few extra rules:
 
 ## The mixes it makes
 
+This describes the source in this repo. The 1.0.3 download still has the older artist-based Daily Mixes.
+
 - **Mood mixes** hold up to 40 songs. They aim for 40% favorites and 20% exploring. They never take more than 2 songs from one artist, so a mood with few artists makes a shorter mix.
-- **Daily Mixes** group artists you play in the same session. Genre mixes can fill spare slots, up to 6 mixes total. They aim for 60% songs you've barely played. They get rebuilt when the date changes.
+- **Daily Mixes** are six themes: Fresh (not heard in a week), New (played twice or less), Sad, Feel Good, Energy and Surprise (all random). Each holds up to 32 songs, a few of them picked at random, with at most 6 from one artist. The last day's songs go to the back of the line, and a song you skipped sits out for 5 days. They get rebuilt when the date changes.
 - **On Repeat** ranks the positive plays from the last 30 days. Full listens count for more than partial ones.
 - **Repeat Rewind** ranks songs you played a lot more than 30 days ago, and leaves out anything already in On Repeat.
 - **Discover** starts with songs you haven't played by artists or genres you like. If it needs more, it adds songs you played once more than 30 days ago in genres you like.
 - **DJ** picks up to 30 songs: 40% favorites, 30% fitting the time of day and 30% discovery.
 
-In a library of 300 songs or more, a song (or another copy of it) is in only one of these mixes, not counting DJ. On Repeat and Repeat Rewind pick first, then the Daily Mixes, the mood mixes and Discover, so some mood mixes come out shorter. In a smaller library only the Daily Mixes avoid each other's songs.
+A song (or another copy of it) is in only one of On Repeat, Repeat Rewind, Discover and the Daily Mixes, picked in that order. Mood mixes can share songs.
 
 ## Smart Shuffle
 
@@ -105,7 +107,7 @@ If every song in a folder has the same album tag, Midnight can use `cover.jpg`, 
 
 ## Phone sync
 
-Phone sync works on Windows only for now (the Linux version can't make the certificate yet). Click **Sync phone** on Home and put your PC and phone on the same local network. On the phone, open Midnight, then **Settings**, then **Phone sync**, and type in the code from the PC the first time. After that, tap **Sync** on the phone while the PC is ready. It can move music files, playlists, hearts and play history.
+Phone sync works on Windows. The Linux source has it too, but I haven't tried it there with a phone. Click **Sync phone** on Home and put your PC and phone on the same local network. On the phone, open Midnight, then **Settings**, then **Phone sync**, and type in the code from the PC the first time. After that, tap **Sync** on the phone while the PC is ready. It can move music files, playlists, hearts and play history.
 
 ## Visualizer
 

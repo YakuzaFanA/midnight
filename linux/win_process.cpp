@@ -1,9 +1,13 @@
 #include "win_process.h"
 
 #include <QDateTime>
+#include <QLibrary>
 #include <QProcess>
+#include <QThreadPool>
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
+#include <future>
 #include <memory>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -16,9 +20,81 @@ struct Handle {
     int fd = -1;
     bool socket = false;
     QProcess* process = nullptr;
+    std::shared_future<int> job;
 };
 
 thread_local DWORD lastError = 0;
+
+using App = int (*)(const char*, int, int);
+
+App Engine()
+{
+    static const auto app = []() -> App {
+        const auto dir = QCoreApplication::applicationDirPath();
+        for (const auto* path : {"/libmidnight_taste.so", "/../lib/midnight/libmidnight_taste.so"})
+            if (auto run = QLibrary::resolve(dir + path, "mt_app"))
+                return reinterpret_cast<App>(run);
+        return nullptr;
+    }();
+    return app;
+}
+
+// Closing the process handle must not stop a job. Each ordered queue has its own worker.
+struct Jobs {
+    QThreadPool general, scrobble, phone;
+    Jobs()
+    {
+        scrobble.setMaxThreadCount(1);
+        phone.setMaxThreadCount(1);
+        for (auto* pool : {&general, &scrobble, &phone})
+            pool->setStackSize(8 << 20);
+        std::signal(SIGPIPE, SIG_IGN);  // a dialog may close its end before Rust writes the answer
+    }
+};
+
+Jobs& EngineJobs()
+{
+    static Jobs jobs;
+    return jobs;
+}
+
+bool StartJob(QStringList args, const STARTUPINFOW* startup, PROCESS_INFORMATION* info)
+{
+    if (args.value(0) == "-B")
+        args.removeFirst();
+    const auto script = args.value(0);
+    if (script != "sync.py" && script != "stats.py" && script != "lyrics.py" && script != "scrobble.py" &&
+        script != "phone_sync.py")
+        return false;
+    const auto run = Engine();
+    if (!run || std::any_of(args.begin(), args.end(), [](const QString& s) { return s.contains('\n'); }))
+        return false;
+    int input = -1, output = -1;
+    if (startup && (startup->dwFlags & STARTF_USESTDHANDLES)) {
+        auto keep = [](HANDLE h) {
+            return h && h != INVALID_HANDLE_VALUE ? fcntl(static_cast<Handle*>(h)->fd, F_DUPFD_CLOEXEC, 3) : -1;
+        };
+        input = keep(startup->hStdInput);
+        output = keep(startup->hStdOutput);
+        if (input < 0 || output < 0) {
+            if (input >= 0)
+                close(input);
+            if (output >= 0)
+                close(output);
+            return false;
+        }
+    }
+    auto& jobs = EngineJobs();
+    auto& pool = script == "phone_sync.py" ? jobs.phone : script == "scrobble.py" ? jobs.scrobble : jobs.general;
+    auto task = std::make_shared<std::packaged_task<int()>>([run, command = args.join('\n').toUtf8(), input, output] {
+        return run(command.constData(), input, output);
+    });
+    auto* handle = new Handle;
+    handle->job = task->get_future();
+    info->hProcess = handle;
+    pool.start([task] { (*task)(); });
+    return true;
+}
 
 HANDLE FileHandle(int fd, bool socket = false)
 {
@@ -71,6 +147,15 @@ QStringList Arguments(const wchar_t* command)
 
 DWORD GetLastError() { return lastError; }
 
+bool RustEngineAvailable() { return Engine() != nullptr; }
+
+void FinishEngineJobs()
+{
+    auto& jobs = EngineJobs();
+    for (auto* pool : {&jobs.general, &jobs.scrobble, &jobs.phone})
+        pool->waitForDone();
+}
+
 HANDLE CreateFileW(const wchar_t* path, DWORD access, DWORD, void*, DWORD mode, DWORD, HANDLE)
 {
     const auto file = QString::fromWCharArray(path).toUtf8();
@@ -115,6 +200,8 @@ BOOL CreateProcessW(const wchar_t*, wchar_t* command, void*, void*, BOOL, DWORD 
         program = "python3";
     const auto folder = QString::fromWCharArray(cwd);
     *info = {};
+    if (program == "python3" && StartJob(args, startup, info))
+        return TRUE;
     if (flags & DETACHED_PROCESS) {
         const bool started = QProcess::startDetached(program, args, folder);
         if (!started)
@@ -168,6 +255,9 @@ BOOL CloseHandle(HANDLE value)
 
 DWORD WaitForSingleObject(HANDLE value, DWORD ms)
 {
+    auto& job = static_cast<Handle*>(value)->job;
+    if (job.valid())
+        return job.wait_for(std::chrono::milliseconds(ms)) == std::future_status::ready ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     auto* child = static_cast<Handle*>(value)->process;
     if (!child)
         return WAIT_FAILED;
@@ -178,6 +268,13 @@ DWORD WaitForSingleObject(HANDLE value, DWORD ms)
 
 BOOL GetExitCodeProcess(HANDLE value, DWORD* code)
 {
+    auto& job = static_cast<Handle*>(value)->job;
+    if (job.valid()) {
+        if (WaitForSingleObject(value, 0) != WAIT_OBJECT_0)
+            return FALSE;
+        *code = DWORD(job.get());
+        return TRUE;
+    }
     auto* child = static_cast<Handle*>(value)->process;
     if (!child || child->state() != QProcess::NotRunning || child->exitStatus() != QProcess::NormalExit)
         return FALSE;
@@ -187,7 +284,10 @@ BOOL GetExitCodeProcess(HANDLE value, DWORD* code)
 
 BOOL TerminateProcess(HANDLE value, UINT)
 {
-    static_cast<Handle*>(value)->process->kill();
+    auto* child = static_cast<Handle*>(value)->process;
+    if (!child)
+        return FALSE;
+    child->kill();
     return TRUE;
 }
 

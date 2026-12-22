@@ -44,24 +44,28 @@
      v.setting_crossfade_rect_ = SettingToggleRow(
          L"Crossfade", effects ? L"Fades one song into the next" : L"Paused in exclusive mode",
          v.settings_.crossfade, effects,
-@@ -623,9 +613,6 @@
+@@ -623,9 +613,9 @@
               RectF(card.X + 16.0f, card.Y + 32.0f, panelW - 140.0f, 18.0f), StringAlignmentNear, StringAlignmentCenter);
          ActionPill(L"Change", card.GetRight() - 100.0f, card.Y + 14.0f, 84.0f, 32.0f, View::Nav::ToggleConnectPanel, {});
          y += 78;
--        SettingsSectionLabel(L"System");
+         SettingsSectionLabel(L"System");
 -        SettingToggleRow(L"Start with Windows", L"Open Midnight when you sign in", v.settings_.startWithWindows, true,
--                         View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
++        SettingToggleRow(L"Start on login", L"Open Midnight when you sign in", v.settings_.startWithWindows, true,
+                          View::Nav::ToggleStartWithWindows, {Action::ChangeSound}, panelW);
      }
      y += 10;
      ScrobbleSection(panelW);
 --- a/plugin/ui_home.cpp
 +++ b/plugin/ui_home.cpp
-@@ -60,8 +60,6 @@
+@@ -60,8 +60,9 @@
          const float addW = 104.0f;
          v.home_add_rect_ = ActionPill(v.scanning ? L"Scanning..." : L"Add music", (float)(x0 + cw) - addW, (float)y + 1.0f, addW,
                                        30.0f, View::Nav::HomeAddMenu, {});
 -        v.phone_sync_btn_rect_ = ActionPill(L"Sync phone", (float)(x0 + cw) - addW - 108.0f, (float)y + 1.0f, 100.0f, 30.0f,
 -                                            View::Nav::OpenPhoneSync, {});
++        if (RustEngineAvailable())
++            v.phone_sync_btn_rect_ = ActionPill(L"Sync phone", (float)(x0 + cw) - addW - 108.0f, (float)y + 1.0f, 100.0f, 30.0f,
++                                                View::Nav::OpenPhoneSync, {});
          y += 48;
      }
  

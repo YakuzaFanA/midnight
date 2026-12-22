@@ -1,6 +1,6 @@
 //! Midnight's engine as a DLL. One door: JSON in, JSON out, so C++, Python and Kotlin can all call it.
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 mod app;
 pub mod art;
 pub mod artistinfo;
@@ -88,6 +88,7 @@ fn run_taste(r: TasteRequest) -> Value {
             extra: HashMap::new(),
             smooth: true,
             explore_ratio: taste::EXPLORE_RATIO,
+            daily: false,
         },
     );
     let hour_moods: Vec<HashMap<&str, f64>> =
@@ -150,21 +151,27 @@ pub unsafe extern "C" fn mt_free(answer: *mut c_char) {
     }
 }
 
+#[cfg(windows)]
+type Pipe = *mut std::ffi::c_void;
+#[cfg(unix)]
+type Pipe = std::os::fd::RawFd;
+
 /// One of the desktop app's jobs, on the pipes it made for it: args are the script it used to start and that script's
 /// arguments, one per line. Returns the exit code the script would have had.
 ///
 /// # Safety
-/// args must point to a NUL-terminated string. input and output are null or open handles, which this closes.
-#[cfg(windows)]
+/// args must point to a NUL-terminated string. This takes ownership of both pipes (null or -1 for none).
+#[cfg(any(windows, unix))]
 #[no_mangle]
-pub unsafe extern "C" fn mt_app(
-    args: *const c_char,
-    input: *mut std::ffi::c_void,
-    output: *mut std::ffi::c_void,
-) -> i32 {
+pub unsafe extern "C" fn mt_app(args: *const c_char, input: Pipe, output: Pipe) -> i32 {
+    #[cfg(unix)]
+    use std::os::fd::FromRawFd;
+    #[cfg(windows)]
     use std::os::windows::io::FromRawHandle;
-    let file =
-        |handle: *mut std::ffi::c_void| (!handle.is_null()).then(|| unsafe { std::fs::File::from_raw_handle(handle) });
+    #[cfg(unix)]
+    let file = |fd: Pipe| (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) });
+    #[cfg(windows)]
+    let file = |handle: Pipe| (!handle.is_null()).then(|| unsafe { std::fs::File::from_raw_handle(handle) });
     let input: Box<dyn std::io::Read + Send> = match file(input) {
         Some(file) => Box::new(file),
         None => Box::new(std::io::empty()),
@@ -179,4 +186,19 @@ pub unsafe extern "C" fn mt_app(
     let args = unsafe { CStr::from_ptr(args) }.to_string_lossy();
     let args: Vec<&str> = args.split('\n').collect();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app::run(&args, input, &mut output))).unwrap_or(1)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn desktop_closes_both_pipes_on_bad_arguments() {
+    use std::io::Read;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::net::UnixStream;
+
+    let (mut reader, writer) = UnixStream::pair().unwrap();
+    let input = writer.try_clone().unwrap();
+    // SAFETY: both descriptors are handed over to the engine.
+    assert_eq!(unsafe { mt_app(c"stats.py".as_ptr(), input.into_raw_fd(), writer.into_raw_fd()) }, 2);
+    reader.set_nonblocking(true).unwrap();
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
 }

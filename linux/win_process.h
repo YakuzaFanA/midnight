@@ -17,6 +17,8 @@ constexpr DWORD GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_APPE
                 WAIT_OBJECT_0 = 0, WAIT_TIMEOUT = 258, WAIT_FAILED = ~DWORD(0);
 
 DWORD GetLastError();
+bool RustEngineAvailable();
+void FinishEngineJobs();
 HANDLE CreateFileW(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 BOOL CreatePipe(HANDLE*, HANDLE*, SECURITY_ATTRIBUTES*, DWORD);
 BOOL SetHandleInformation(HANDLE, DWORD, DWORD);

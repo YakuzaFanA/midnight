@@ -1,5 +1,6 @@
 #include "library.h"
 #include "ui_host.h"
+#include "launch.h"
 
 #include <QApplication>
 #include <QDir>
@@ -9,12 +10,59 @@
 #include <QLockFile>
 #include <QMouseEvent>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimer>
 #include <QWidget>
 #include <cstdio>
 #include <optional>
 
+#include "media.inc"
+
 namespace {
+struct Login {
+    QString file;
+    bool enabled = false;
+    QThreadPool writes;
+
+    void Open(const QDir& config)
+    {
+        writes.setMaxThreadCount(1);
+        file = config.filePath("autostart/midnight.desktop");
+        QFile entry(file);
+        enabled = entry.open(QIODevice::ReadOnly) && !entry.readAll().contains("Hidden=true");
+    }
+} loginEntry;
+
+bool StartOnLogin() { return loginEntry.enabled; }
+
+void SetStartOnLogin(bool enabled)
+{
+    if (enabled == loginEntry.enabled)
+        return;
+    loginEntry.enabled = enabled;
+    loginEntry.writes.start([enabled, file = loginEntry.file, exe = QCoreApplication::applicationFilePath()] {
+        if (!enabled) {
+            if (QFile::exists(file) && !QFile::remove(file))
+                qWarning("Could not remove Midnight's login entry");
+            return;
+        }
+        // Exec is quoted twice: first for argument parsing, then for the desktop file.
+        QString arg;
+        for (QChar ch : exe) {
+            if (QStringLiteral("\\\"$\x60").contains(ch))
+                arg += '\\';
+            if (ch == '%')
+                arg += '%';
+            arg += ch;
+        }
+        arg.replace("\\", "\\\\");
+        const QString entry = "[Desktop Entry]\nType=Application\nName=Midnight\nExec=\"" + arg + "\"\n";
+        if (!QDir().mkpath(QFileInfo(file).absolutePath()) ||
+            !AtomicWriteBytes(file.toStdWString(), entry.toStdString()))
+            qWarning("Could not write Midnight's login entry");
+    });
+}
+
 bool CreateInitialFile(const QString& path, const QByteArray& contents = {})
 {
     if (QFileInfo::exists(path))
@@ -102,7 +150,77 @@ bool WaitForSong(Player& player, const std::wstring& path)
     return playing;
 }
 
-int CheckHost(HWND hwnd, const QDir& data, Player& player)
+bool CheckEngine(const QDir& data)
+{
+    auto launch = [&](const wchar_t* args, STARTUPINFOW startup = {}) {
+        auto command = PythonCommand(args);
+        PROCESS_INFORMATION process{};
+        return LaunchEngineProcess(command, data.absolutePath().toStdWString(), CREATE_NO_WINDOW, startup, process)
+            ? process.hProcess : nullptr;
+    };
+    auto finished = [](HANDLE job, DWORD expected) {
+        DWORD code = 0;
+        bool ok = job && WaitForSingleObject(job, 5000) == WAIT_OBJECT_0 && EngineExitCode(job, &code) && code == expected;
+        CloseHandle(job);
+        return ok;
+    };
+    // A distinctive Python exit code proves which interpreter got the job.
+    for (auto name : {"stats.py", "dj.py"})
+        if (!CreateInitialFile(data.filePath(name), "raise SystemExit(23)\n"))
+            return false;
+    if (!finished(launch(L"dj.py"), 23))
+        return false;
+    const bool rust = RustEngineAvailable();
+    if (!rust && QFileInfo::exists(QCoreApplication::applicationDirPath() + "/libmidnight_taste.so"))
+        return false;
+    if (!finished(launch(L"-B stats.py --period week --tsv"), rust ? 0 : 23))
+        return false;
+    if (!rust)
+        return true;
+    QFile log(data.filePath("engine.log"));
+    if (!log.open(QIODevice::ReadOnly) || !log.readAll().contains("stats ok"))
+        return false;
+
+    // Hold the first request at stdin. The next cannot finish until that pipe closes.
+    STARTUPINFOW in{sizeof(in)};
+    in.dwFlags = STARTF_USESTDHANDLES;
+    HANDLE input = nullptr, output = nullptr;
+    if (!CreatePipe(&in.hStdInput, &input, nullptr, 0) || !CreatePipe(&output, &in.hStdOutput, nullptr, 0))
+        return false;
+    auto first = launch(L"-B scrobble.py --check-token --stdin", in);
+    auto second = launch(L"-B scrobble.py --status");
+    CloseHandle(in.hStdInput);
+    CloseHandle(in.hStdOutput);
+    const bool ordered = second && WaitForSingleObject(second, 100) == WAIT_TIMEOUT;
+    CloseHandle(input);
+    FinishEngineJobs();
+    DWORD count = 0;
+    const bool drained = second && WaitForSingleObject(second, 0) == WAIT_OBJECT_0 &&
+                         PeekNamedPipe(output, nullptr, 0, nullptr, &count, nullptr) && count > 0;
+    CloseHandle(output);
+    const bool rejected = finished(first, 1);
+    return finished(second, 0) && rejected && ordered && drained;
+}
+
+bool CheckLogin()
+{
+    SettingsState settings;
+    g_host.ReadSettings(settings);
+    if (settings.startWithWindows)
+        return false;
+    settings.startWithWindows = true;
+    g_host.ApplySettings(settings);
+    loginEntry.writes.waitForDone();
+    QFile entry(loginEntry.file);
+    const bool added = entry.open(QIODevice::ReadOnly) && entry.readAll().contains("Exec=\"");
+    entry.close();
+    settings.startWithWindows = false;
+    g_host.ApplySettings(settings);
+    loginEntry.writes.waitForDone();
+    return added && !entry.exists();
+}
+
+int CheckHost(HWND hwnd, const QDir& data, Player& player, media_controls::Controls& buttons)
 {
     const auto* home = dynamic_cast<const HomeWindow*>(g_window.events);
     const auto* view = home ? &home->ViewForTest() : nullptr;
@@ -148,7 +266,15 @@ int CheckHost(HWND hwnd, const QDir& data, Player& player)
     const QByteArray plays = log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray();
     const bool timed = report(previous && plays.count('\n') >= 2 && !plays.contains("\"duration\":0,"),
                               "plays are logged with the song's length");
-    return loaded && opened && found && played && next && previous && timed ? 0 : 1;
+    QMetaObject::invokeMethod(&buttons, "Pause");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    const bool paused = player.State() == midnight::PlayerState::Paused;
+    QMetaObject::invokeMethod(&buttons, "PlayPause");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    const bool media = report(paused && player.State() == midnight::PlayerState::Playing, "MPRIS pauses and resumes");
+    const bool login = report(CheckLogin(), "start on login adds and removes the XDG entry");
+    const bool engine = report(CheckEngine(data), "engine selection, pipes and job completion");
+    return loaded && opened && found && played && next && previous && timed && media && login && engine ? 0 : 1;
 }
 }
 
@@ -176,6 +302,8 @@ int RunHost(bool test, bool silent)
         return 1;
     }
     qputenv("MIDNIGHT_DIR", dir.absolutePath().toUtf8());
+    const auto config = qEnvironmentVariable("XDG_CONFIG_HOME");
+    loginEntry.Open(test ? dir : QDir(QDir::isAbsolutePath(config) ? config : QDir::home().filePath(".config")));
     QLockFile lock(dir.filePath("midnight.lock"));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
@@ -197,6 +325,15 @@ int RunHost(bool test, bool silent)
     if (!hwnd)
         return 1;
     g_window.handle = hwnd;
+    QObject media;
+    new media_controls::Root(&media);
+    auto* buttons = new media_controls::Controls(&media);
+    if (!test) {
+        auto bus = QDBusConnection::sessionBus();
+        if (bus.registerObject(media_controls::path, &media, QDBusConnection::ExportAdaptors) &&
+            bus.registerService(media_controls::service))
+            media_controls::controls = buttons;
+    }
     player.onEvent = [](midnight::PlayerEvent event, int param) { g_host.DispatchEvent(event, param); };
     if (!player.Open(hwnd, test || silent) || !StartMidnight(&g_host)) {
         qCritical("Could not initialize the Midnight host");
@@ -211,9 +348,15 @@ int RunHost(bool test, bool silent)
         return 1;
     }
 
-    const int result = test ? CheckHost(hwnd, dir, player) : QApplication::exec();
+    const int result = test ? CheckHost(hwnd, dir, player, *buttons) : QApplication::exec();
     if (g_window.handle)
         DestroyWindow(g_window.handle);
+    if (media_controls::controls) {
+        QDBusConnection::sessionBus().unregisterService(media_controls::service);
+        media_controls::controls = nullptr;
+    }
+    FinishEngineJobs();
+    loginEntry.writes.waitForDone();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     return result;
 }

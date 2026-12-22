@@ -22,6 +22,21 @@ done
 mkdir -p "$out/fonts"
 cp app/fonts/Figtree-{Regular,Bold}.ttf app/fonts/OFL.txt "$out/fonts/"
 
+(
+    cd rust
+    export CARGO_TARGET_DIR="$PWD/target"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home"
+    export CFLAGS="${CFLAGS:-} -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=cargo -ffile-prefix-map=$PWD=."
+    cargo build --locked --release
+    so=../linux/out/libmidnight_taste.so
+    strip --strip-unneeded -o "$so" target/release/libmidnight_taste.so
+    if LC_ALL=C grep -aFq -e "${PWD%/rust}" -e "$HOME/" -e "${CARGO_HOME:-$HOME/.cargo}/" -e '/mnt/' -e '/home/' "$so"; then
+        echo 'Local path in libmidnight_taste.so' >&2
+        exit 1
+    fi
+    nm -D --defined-only "$so" | grep ' T mt_app$'
+)
+
 # shortcut: borrow the Windows showcase setup until the fixture has a shared header.
 awk '
     /std::wstring suitDir =/ { in_fixture = 1 }
@@ -50,8 +65,9 @@ for changes in linux/*.patch; do
     patch -d "$out" -p2 --batch --forward --fuzz=0 -s < "$changes"
 done
 
-read -ra flags <<< "$(pkg-config --cflags Qt6Widgets Qt6Multimedia)"
-read -ra libs <<< "$(pkg-config --libs Qt6Widgets Qt6Multimedia)"
+read -ra flags <<< "$(pkg-config --cflags Qt6Widgets Qt6Multimedia Qt6DBus)"
+read -ra libs <<< "$(pkg-config --libs Qt6Widgets Qt6Multimedia Qt6DBus)"
+"$(pkg-config --variable=libexecdir Qt6Core)/moc" -i linux/media.inc -o "$out/media.moc"
 files=(linux/{home,audio,bassio,library,win_window,win_process}.cpp "${sources[@]/#/$out/}" "$out"/{player,main}.cpp)
 printf '%s\n' "${files[@]}" | xargs -P "$(nproc)" -I{} sh -c '
     src=$1; shift

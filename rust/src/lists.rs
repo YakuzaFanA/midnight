@@ -13,21 +13,11 @@ use std::path::Path;
 
 const SIZE: usize = 40;
 const MIN_TRACKS: usize = 5;
-const DAILY_MIXES: usize = 6;
-const DAILY_MIN_TRACKS: usize = 15;
-const BIG_LIBRARY: usize = 200;
-const MIX_MIN_ARTISTS: usize = 4;
-const SESSION_GAP: f64 = 30.0 * 60.0;
-const ONE_MIX_LIBRARY: usize = 300;
-const CIRCLE_SIZE: usize = 12;
-const CORE_CLUSTER_PARTNERS: usize = 3;
 const REWIND_AFTER_DAYS: f64 = 30.0;
 const REWIND_HALF_LIFE_DAYS: f64 = 90.0;
 const ARTIST_CAP_RATIO: f64 = 0.2;
-const DAILY_EXPLORE_RATIO: f64 = 0.6;
 const MOOD_ARTIST_CAP: usize = 3;
 const STRICT_CAP_ARTISTS: usize = 5;
-const HOUR_MOOD_WEIGHT: f64 = 0.08;
 const DJ_SIZE: usize = 30;
 const PATTERN: [usize; 10] = [FAV, MOOD, DISC, FAV, MOOD, FAV, DISC, MOOD, FAV, DISC];
 const FAV: usize = 0;
@@ -164,14 +154,6 @@ fn repeat_rewind(
     picked
 }
 
-fn daily_minimum(taste: &Taste) -> usize {
-    if taste.tracks.len() >= BIG_LIBRARY {
-        DAILY_MIN_TRACKS
-    } else {
-        MIN_TRACKS
-    }
-}
-
 /// The track's first credited artist, as written.
 fn artist_name(t: &Track) -> &str {
     t.artist.as_deref().unwrap_or("").split(';').next().unwrap_or("").trim()
@@ -212,59 +194,6 @@ fn artist_subtitle(tracks: &[String], by: &ById, lead: Option<&str>) -> String {
     }
 }
 
-/// For each artist, how often each other artist was heard in the same listening session.
-fn played_together(plays: &[Play], by: &ById) -> HashMap<String, HashMap<String, f64>> {
-    let mut together: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    let mut ordered: Vec<&Play> = plays.iter().collect();
-    ordered.sort_by(|a, b| a.at.total_cmp(&b.at));
-    let mut session: HashSet<String> = HashSet::new();
-    let mut last: Option<f64> = None;
-    for play in ordered.into_iter().map(Some).chain([None]) {
-        if play.is_none_or(|p| last.is_some_and(|l| p.at - l > SESSION_GAP)) {
-            let share = 1.0 / 1.max(session.len().saturating_sub(1)) as f64;
-            for a in &session {
-                for b in &session {
-                    if a != b {
-                        *together.entry(a.clone()).or_default().entry(b.clone()).or_default() += share;
-                    }
-                }
-            }
-            session.clear();
-        }
-        let Some(play) = play else { break };
-        let heard =
-            if play.duration > 0.0 { play_weight(play.listened, play.duration) > 0.0 } else { play.listened >= 30.0 };
-        if !heard {
-            continue;
-        }
-        if let Some(t) = by.get(play.track_id.as_str()).filter(|t| !artist_name(t).is_empty()) {
-            session.insert(artist_key(t));
-        }
-        last = Some(play.at);
-    }
-    together
-}
-
-fn listening_time(plays: &[Play], by: &ById, now: f64) -> IndexMap<String, f64> {
-    let mut totals: IndexMap<String, f64> = IndexMap::new();
-    for play in plays {
-        if let Some(t) = by.get(play.track_id.as_str()).filter(|t| !artist_name(t).is_empty()) {
-            if now - play.at <= 90.0 * 86400.0 {
-                *totals.entry(artist_key(t)).or_default() += play_weight(play.listened, play.duration).max(0.0);
-            }
-        }
-    }
-    totals
-}
-
-fn jaccard<T: std::hash::Hash + Eq>(a: &HashSet<T>, b: &HashSet<T>) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let both = a.intersection(b).count();
-    both as f64 / (a.len() + b.len() - both) as f64
-}
-
 /// The songs no earlier Daily Mix has: not the same file, and not another copy of the same song.
 fn unused<'a>(tracks: impl IntoIterator<Item = &'a Track>, used: &HashSet<String>, by: &ById) -> Vec<&'a Track> {
     let songs: HashSet<(String, String)> =
@@ -289,176 +218,93 @@ fn options(
         extra,
         smooth: true,
         explore_ratio: ratio,
+        daily: false,
     }
 }
 
+// the six Daily Mixes, in the order they are shown
+const DAILY_THEMES: [&str; 6] = ["Fresh", "New", "Sad", "Feel Good", "Energy", "Surprise"];
+// the scarcest theme picks first, so the broad ones do not take its songs
+const DAILY_ORDER: [usize; 6] = [2, 3, 4, 1, 0, 5];
+const DAILY_SIZE: usize = 32; // smaller than the other lists, so tomorrow's mixes have songs left to change to
+const DAILY_ARTIST_CAP: usize = 6;
+const DAILY_RANDOM: usize = 6; // songs of each theme taken at random, whatever they score
+const FRESH_DAYS: f64 = 7.0; // Daily Fresh: not heard for this long
+const NEW_PLAYS: usize = 2; // Daily New: played this many times at most
+const SHOWN_PENALTY: f64 = 3.0; // off a song's score when the last day's Daily Mixes had it
+
+fn fits(taste: &Taste, t: &Track, theme: usize, last: &HashMap<&str, f64>, now: f64) -> bool {
+    let is = |name: &str| taste::mood_index(name).is_some_and(|m| in_mood(t, m));
+    match DAILY_THEMES[theme] {
+        "Fresh" => now - last.get(t.id.as_str()).copied().unwrap_or(0.0) > FRESH_DAYS * 86400.0,
+        "New" => taste.play_counts.get(&t.id).copied().unwrap_or(0) <= NEW_PLAYS,
+        "Sad" => is("heartbreak") || is("rainy_day"),
+        "Feel Good" => is("feel_good"),
+        "Energy" => is("energetic"),
+        _ => true,
+    }
+}
+
+/// The Daily Mixes, by theme. No song is in two of them; songs in shown (the last day's mixes) go last. Most of a
+/// mix is picked by score and some at random; the surprise mix is all random.
 #[allow(clippy::too_many_arguments)]
-fn artist_mixes(
+fn themed_mixes(
     taste: &Taste,
     by: &ById,
     rng: &mut PyRandom,
     hour: i64,
-    taken: &mut HashSet<String>,
     now: f64,
     already: &HashSet<String>,
-) -> Vec<(Vec<String>, String)> {
-    let mut by_artist: HashMap<String, Vec<&Track>> = HashMap::new();
-    let mut genres: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut moods: HashMap<String, HashSet<usize>> = HashMap::new();
-    for t in &taste.tracks {
-        if !artist_name(t).is_empty() {
-            let k = artist_key(t);
-            by_artist.entry(k.clone()).or_default().push(t);
-            genres.entry(k.clone()).or_default().extend(track_genres(t.genre.as_deref()));
-            moods.entry(k).or_default().extend((0..MOOD_COUNT).filter(|&m| in_mood(t, m)));
-        }
+    shown: &HashSet<String>,
+) -> Vec<Option<Vec<String>>> {
+    let mut last: HashMap<&str, f64> = HashMap::new();
+    for p in &taste.play_list {
+        let at = last.entry(&p.track_id).or_insert(p.at);
+        *at = at.max(p.at);
     }
-    let plays = &taste.play_list;
-    let together = played_together(plays, by);
-    let disliked: HashSet<&String> = taste.artist.iter().filter(|(_, v)| **v < 0.0).map(|(a, _)| a).collect();
-    let mut mixes: Vec<(Vec<String>, String)> = Vec::new();
-    let mut featured: HashMap<String, usize> = HashMap::new();
+    let penalty: HashMap<String, f64> = shown.iter().map(|i| (i.clone(), -SHOWN_PENALTY)).collect();
     let mut used = already.clone();
-    let minimum = daily_minimum(taste);
-    let empty_genres = HashSet::new();
-    let empty_moods = HashSet::new();
-
-    let time = listening_time(plays, by, now);
-    for (seed, _) in biggest_first(&time) {
-        if mixes.len() >= DAILY_MIXES {
-            break;
-        }
-        let feature = |a: &str| featured.get(a).copied().unwrap_or(0);
-        if by_artist.get(seed).map_or(0, Vec::len) < 3
-            || disliked.contains(seed)
-            || taken.contains(seed)
-            || feature(seed) >= 3
-        {
-            continue;
-        }
-        let Some(others) = together.get(seed) else { continue };
-        let (seed_genres, seed_moods) =
-            (genres.get(seed).unwrap_or(&empty_genres), moods.get(seed).unwrap_or(&empty_moods));
-        let mut related: Vec<(f64, &String)> = Vec::new();
-        for (other, &weight) in others {
-            if !(weight > 0.0
-                && by_artist.contains_key(other)
-                && !disliked.contains(other)
-                && other != seed
-                && !taken.contains(other)
-                && feature(other) < 3)
-            {
-                continue;
-            }
-            let (g, m) = (genres.get(other).unwrap_or(&empty_genres), moods.get(other).unwrap_or(&empty_moods));
-            let (g_sim, m_sim) = (jaccard(seed_genres, g), jaccard(seed_moods, m));
-            if (!seed_genres.is_empty() || !seed_moods.is_empty())
-                && (!g.is_empty() || !m.is_empty())
-                && g_sim == 0.0
-                && m_sim == 0.0
-            {
-                continue;
-            }
-            related.push((weight * (1.0 + 0.6 * g_sim + 0.3 * m_sim), other));
-        }
-        if related.is_empty() {
-            continue;
-        }
-        related.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(a.1)));
-        let partners: Vec<&String> = related.into_iter().map(|r| r.1).collect();
-        let core: Vec<&String> =
-            std::iter::once(seed).chain(partners.iter().take(CORE_CLUSTER_PARTNERS).copied()).collect();
-        let circle: Vec<&String> = partners.iter().take(CIRCLE_SIZE).skip(CORE_CLUSTER_PARTNERS).copied().collect();
-        let mut pool: Vec<&Track> = core.iter().chain(&circle).flat_map(|a| by_artist[*a].iter().copied()).collect();
-        let mut artists: HashSet<String> = core.iter().chain(&circle).map(|a| (*a).clone()).collect();
-        let cap = 2.max((SIZE as f64 * ARTIST_CAP_RATIO) as usize);
-        let free: HashSet<&str> = unused(&taste.tracks, &used, by).into_iter().map(|t| t.id.as_str()).collect();
-        let capacity = |artists: &HashSet<String>| -> usize {
-            artists
-                .iter()
-                .map(|a| {
-                    by_artist
-                        .get(a)
-                        .map_or(0, |list| list.iter().filter(|t| free.contains(t.id.as_str())).count())
-                        .min(cap)
-                })
-                .sum()
-        };
-        let block = |artists: &HashSet<String>| -> HashSet<String> {
-            artists
-                .iter()
-                .cloned()
-                .chain(disliked.iter().map(|a| (*a).clone()))
-                .chain(taken.iter().cloned())
-                .chain(featured.iter().filter(|(_, c)| **c >= 3).map(|(a, _)| a.clone()))
-                .collect()
-        };
-        let key_of = |t: &Track| if artist_name(t).is_empty() { String::new() } else { artist_key(t) };
-
-        let mut blocked = block(&artists);
-        if artists.len() < MIX_MIN_ARTISTS || capacity(&artists) < SIZE {
-            let cluster: HashSet<&String> = core.iter().flat_map(|a| genres.get(*a).into_iter().flatten()).collect();
-            if !cluster.is_empty() {
-                let extras: Vec<&Track> = taste
-                    .tracks
-                    .iter()
-                    .filter(|t| {
-                        !blocked.contains(&key_of(t))
-                            && track_genres(t.genre.as_deref()).iter().any(|g| cluster.contains(g))
-                    })
-                    .collect();
-                artists.extend(extras.iter().filter(|t| !artist_name(t).is_empty()).map(|t| artist_key(t)));
-                pool.extend(extras);
-                blocked = block(&artists);
-            }
-        }
-        if artists.len() < MIX_MIN_ARTISTS || capacity(&artists) < minimum {
-            let mut counts: IndexMap<usize, f64> = IndexMap::new();
-            for a in &core {
-                for t in &by_artist[*a] {
-                    for m in (0..MOOD_COUNT).filter(|&m| in_mood(t, m)) {
-                        *counts.entry(m).or_default() += 1.0;
-                    }
-                }
-            }
-            let liked: Vec<usize> = biggest_first(&counts).into_iter().take(2).map(|(m, _)| *m).collect();
-            pool.extend(
-                taste.tracks.iter().filter(|t| !blocked.contains(&key_of(t)) && liked.iter().any(|&m| in_mood(t, m))),
-            );
-        }
-
-        let pool = unused(pool, &used, by);
-        let mut extra = HashMap::new();
-        for t in &pool {
-            let k = key_of(t);
-            let bonus = if k == *seed {
-                0.40
-            } else if core[1..].iter().any(|a| **a == k) {
-                0.30
-            } else if circle.iter().any(|a| **a == k) {
-                0.15
-            } else {
-                0.0
-            };
-            if bonus != 0.0 {
-                extra.insert(t.id.clone(), bonus);
-            }
-        }
-        let tracks = ids(&taste.pick(&pool, SIZE, rng, &options(hour, true, None, extra, true, DAILY_EXPLORE_RATIO)));
+    let mut mixes = vec![None; DAILY_THEMES.len()];
+    let all: Vec<&Track> = taste.tracks.iter().collect();
+    let songs = taste::dedupe_tracks(&all, &taste.play_counts);
+    for theme in DAILY_ORDER {
+        let pool: Vec<&Track> = unused(songs.iter().copied(), &used, by)
+            .into_iter()
+            .filter(|t| !taste.sits_out(t) && fits(taste, t, theme, &last, now))
+            .collect();
+        let wanted = if DAILY_THEMES[theme] == "Surprise" { 0 } else { DAILY_SIZE - DAILY_RANDOM };
+        let mut choose = options(hour, true, Some(DAILY_ARTIST_CAP), penalty.clone(), false, 0.0);
+        choose.daily = true;
+        let mut tracks = ids(&taste.pick(&pool, wanted, rng, &choose));
         let mut counts: HashMap<String, usize> = HashMap::new();
-        for t in tracks.iter().filter_map(|i| by.get(i.as_str())).filter(|t| !artist_name(t).is_empty()) {
-            *counts.entry(artist_key(t)).or_default() += 1;
+        for t in tracks.iter().filter_map(|i| by.get(i.as_str())) {
+            *counts.entry(spread_key(t)).or_default() += 1;
         }
-        if tracks.len() < minimum || counts.len() < MIX_MIN_ARTISTS {
-            continue;
+        // the rest in a random order, yesterday's songs after the others
+        let mut rest: Vec<(bool, f64, &Track)> = pool
+            .iter()
+            .filter(|t| !tracks.contains(&t.id))
+            .map(|t| (shown.contains(&t.id), rng.random(), *t))
+            .collect();
+        rest.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut place = 4;
+        for (_, _, t) in rest {
+            if tracks.len() >= DAILY_SIZE {
+                break;
+            }
+            let artist = spread_key(t);
+            let count = counts.entry(artist.clone()).or_default();
+            if !artist.is_empty() && *count >= DAILY_ARTIST_CAP {
+                continue;
+            }
+            *count += 1;
+            tracks.insert(place.min(tracks.len()), t.id.clone()); // sprinkled through, not bunched at the end
+            place += 5;
         }
-        used.extend(tracks.iter().cloned());
-        taken.extend(core.iter().filter(|a| counts.contains_key(a.as_str())).map(|a| (*a).clone()));
-        for (a, c) in counts {
-            *featured.entry(a).or_default() += c;
+        if tracks.len() >= MIN_TRACKS {
+            used.extend(tracks.iter().cloned());
+            mixes[theme] = Some(tracks);
         }
-        let subtitle = artist_subtitle(&tracks, by, Some(seed));
-        mixes.push((tracks, subtitle));
     }
     mixes
 }
@@ -521,7 +367,7 @@ fn discover(
 }
 
 /// The day's auto playlists. The same day always gives the same lists.
-fn build(taste: &Taste, day_number: u64, now: f64, hour: i64) -> Vec<Playlist> {
+fn build(taste: &Taste, day_number: u64, now: f64, hour: i64, shown: &HashSet<String>) -> Vec<Playlist> {
     let by = by_id(taste);
     let disliked: HashSet<&str> = taste.tracks.iter().filter(|t| taste.disliked(t)).map(|t| t.id.as_str()).collect();
     let mut rng = PyRandom::new(day_number);
@@ -532,8 +378,8 @@ fn build(taste: &Taste, day_number: u64, now: f64, hour: i64) -> Vec<Playlist> {
         tracks,
         subtitle,
     };
-    // A song is in one of these lists only (big libraries): On Repeat and Rewind, Daily Mixes, mood mixes, Discover.
-    let big = taste.tracks.len() >= ONE_MIX_LIBRARY;
+    // A song is in one of these lists only: On Repeat and Rewind choose first, then Discover, then the Daily Mixes.
+    // The mood mixes share: a song is in every mood it fits.
     let mut used: HashSet<String> = HashSet::new();
     let mut used_songs: HashSet<(String, String)> = HashSet::new();
     let claim = |tracks: &[String], used: &mut HashSet<String>, songs: &mut HashSet<(String, String)>| {
@@ -546,103 +392,32 @@ fn build(taste: &Taste, day_number: u64, now: f64, hour: i64) -> Vec<Playlist> {
     let mut repeats = Vec::new();
     for (name, tracks) in [("On Repeat", repeat), ("Repeat Rewind", rewind)] {
         if tracks.len() >= MIN_TRACKS {
-            if big {
-                claim(&tracks, &mut used, &mut used_songs);
-            }
+            claim(&tracks, &mut used, &mut used_songs);
             repeats.push(list(name.to_string(), "repeat", tracks, String::new()));
         }
     }
 
-    let mut lists = Vec::new();
-    let mut mixes = 0;
-    let mut taken: HashSet<String> = HashSet::new();
-    // the artist mixes keep apart among themselves and from what the repeats already took
-    for (tracks, subtitle) in artist_mixes(taste, &by, &mut rng, hour, &mut taken, now, &used.clone()) {
-        mixes += 1;
-        claim(&tracks, &mut used, &mut used_songs);
-        let mut counts: IndexMap<String, f64> = IndexMap::new();
-        for t in tracks.iter().filter_map(|i| by.get(i.as_str())).filter(|t| !artist_name(t).is_empty()) {
-            *counts.entry(artist_key(t)).or_default() += 1.0;
-        }
-        taken.extend(biggest_first(&counts).first().map(|(a, _)| (*a).clone()));
-        lists.push(list(format!("Daily Mix {mixes}"), "daily", tracks, subtitle));
+    let taken_already = |t: &Track| used.contains(&t.id) || song_key(t).is_some_and(|k| used_songs.contains(&k));
+    let found = discover(taste, &mut rng, hour, Some(&taken_already), now);
+    if found.len() >= MIN_TRACKS {
+        claim(&found, &mut used, &mut used_songs);
     }
-
-    if mixes < DAILY_MIXES {
-        let mut by_genre: HashMap<String, Vec<&Track>> = HashMap::new();
-        for t in &taste.tracks {
-            for g in track_genres(t.genre.as_deref()) {
-                by_genre.entry(g).or_default().push(t);
-            }
-        }
-        let artists_in = |tracks: &[&Track]| -> HashSet<String> {
-            tracks.iter().filter(|t| !artist_name(t).is_empty()).map(|t| artist_key(t)).collect()
-        };
-        let profile = &taste.hour_moods[hour.rem_euclid(24) as usize];
-        let hour_score = |g: &str| -> f64 {
-            let hits: Vec<f64> = by_genre[g]
-                .iter()
-                .map(|t| (0..MOOD_COUNT).filter(|&m| in_mood(t, m)).map(|m| profile[m]).reduce(f64::max).unwrap_or(0.0))
-                .collect();
-            let average =
-                if hits.is_empty() { 0.0 } else { taste::python_sum(hits.iter().copied()) / hits.len() as f64 };
-            taste.genre_of(g) + HOUR_MOOD_WEIGHT * average
-        };
-        let mut liked: Vec<(&String, f64)> = taste
-            .genre_order
-            .iter()
-            .filter(|g| {
-                taste.genre_of(g) > 0.0
-                    && by_genre.get(*g).is_some_and(|l| l.len() >= MIN_TRACKS && artists_in(l).len() >= MIX_MIN_ARTISTS)
-            })
-            .map(|g| (g, hour_score(g)))
-            .collect();
-        liked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (genre, _) in liked {
-            if mixes >= DAILY_MIXES {
-                break;
-            }
-            if artists_in(&by_genre[genre]).difference(&taken).count() < MIX_MIN_ARTISTS {
-                continue;
-            }
-            let pool = unused(by_genre[genre].iter().copied(), &used, &by);
-            let tracks = ids(&taste.pick(
-                &pool,
-                SIZE,
-                &mut rng,
-                &options(hour, true, None, HashMap::new(), true, DAILY_EXPLORE_RATIO),
-            ));
-            if tracks.len() < daily_minimum(taste) {
-                continue;
-            }
-            mixes += 1;
-            claim(&tracks, &mut used, &mut used_songs);
-            taken.extend(
-                tracks
-                    .iter()
-                    .filter_map(|i| by.get(i.as_str()))
-                    .filter(|t| !artist_name(t).is_empty())
-                    .map(|t| artist_key(t)),
-            );
+    let mut lists = Vec::new();
+    for (name, tracks) in DAILY_THEMES.iter().zip(themed_mixes(taste, &by, &mut rng, hour, now, &used, shown)) {
+        if let Some(tracks) = tracks {
             let subtitle = artist_subtitle(&tracks, &by, None);
-            lists.push(list(format!("Daily Mix {mixes}"), "daily", tracks, subtitle));
+            lists.push(list(format!("Daily {name}"), "daily", tracks, subtitle));
         }
     }
 
     let mut moods = Vec::new();
     for mood in taste.moods_for_hour(hour) {
-        let taken_already = |t: &Track| used.contains(&t.id) || song_key(t).is_some_and(|k| used_songs.contains(&k));
-        let skip: Option<&dyn Fn(&Track) -> bool> = if big { Some(&taken_already) } else { None };
-        let tracks = ids(&taste.generate(mood, SIZE, &mut rng, Some(hour), skip));
+        let tracks = ids(&taste.generate(mood, SIZE, &mut rng, Some(hour), None));
         if tracks.len() >= MIN_TRACKS {
-            claim(&tracks, &mut used, &mut used_songs);
             moods.push(list(mood_mix_name(mood), "mood", tracks, String::new()));
         }
     }
 
-    let taken_already = |t: &Track| used.contains(&t.id) || song_key(t).is_some_and(|k| used_songs.contains(&k));
-    let skip: Option<&dyn Fn(&Track) -> bool> = if big { Some(&taken_already) } else { None };
-    let found = discover(taste, &mut rng, hour, skip, now);
     // shown as: mood mixes, Daily Mixes, the repeats, Discover
     moods.extend(lists);
     moods.extend(repeats);
@@ -669,7 +444,13 @@ pub fn refresh(
     if valid {
         return Ok(order_by_hour(stored, &taste, hour));
     }
-    let lists = build(&taste, day_number, now, hour);
+    // what the last day's Daily Mixes held, kept so a rebuild on the same day gives the same mixes
+    if stored.first().is_some_and(|p| p.day != today) {
+        let ids: Vec<&String> = stored.iter().filter(|p| p.kind == "daily").flat_map(|p| &p.tracks).collect();
+        store.set_meta("daily_before", &serde_json::json!(ids).to_string())?;
+    }
+    let shown = store.get_meta("daily_before")?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let lists = build(&taste, day_number, now, hour, &shown);
     store.replace_auto_playlists(today, &lists)?;
     store.auto_playlists()
 }
@@ -820,4 +601,95 @@ pub fn dj_set(
         }
     }
     Ok(picked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: f64 = 1_800_000_000.0;
+    const DAY: f64 = 86400.0;
+
+    fn library() -> Vec<Track> {
+        let moods = ["heartbreak", "feel_good", "energetic", "calm"];
+        (0..400)
+            .map(|i| Track {
+                id: format!("t{i}"),
+                title: Some(format!("Song {i}")),
+                artist: Some(format!("Artist {}", i % 40)),
+                genre: Some("pop".to_string()),
+                mood: Some(moods[i % 4].to_string()),
+                ..Track::default()
+            })
+            .collect()
+    }
+
+    fn play(i: usize, days_ago: f64, listened: f64) -> Play {
+        Play { track_id: format!("t{i}"), at: NOW - days_ago * DAY, listened, duration: 200.0 }
+    }
+
+    fn daily(lists: &[Playlist]) -> Vec<&Playlist> {
+        lists.iter().filter(|p| p.kind == "daily").collect()
+    }
+
+    fn songs(lists: &[Playlist]) -> HashSet<&String> {
+        daily(lists).iter().flat_map(|p| &p.tracks).collect()
+    }
+
+    #[test]
+    fn six_themes_share_no_song_and_change_the_next_day() {
+        let plays = (0..60).map(|i| play(i, 2.0, 200.0)).collect();
+        let taste = Taste::new(library(), plays, NOW);
+        let first = build(&taste, 20_000, NOW, 12, &HashSet::new());
+        let names: Vec<&str> = daily(&first).iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Daily Fresh", "Daily New", "Daily Sad", "Daily Feel Good", "Daily Energy", "Daily Surprise"]
+        );
+        assert!(daily(&first).iter().all(|p| p.tracks.len() == DAILY_SIZE));
+        let mut seen = HashSet::new();
+        for p in first.iter().filter(|p| p.kind != "mood") {
+            assert!(p.tracks.iter().all(|t| seen.insert(t)), "{} repeats a song", p.name);
+        }
+        let number = |id: &String| id[1..].parse::<usize>().unwrap();
+        for (p, mood) in daily(&first)[2..5].iter().zip(0..) {
+            assert!(p.tracks.iter().all(|t| number(t) % 4 == mood), "{} left its theme", p.name);
+        }
+        assert!(daily(&first)[0].tracks.iter().all(|t| number(t) >= 60), "Fresh holds a song played lately");
+        // the mood mixes share with the Daily Mixes
+        let moods: HashSet<&String> = first.iter().filter(|p| p.kind == "mood").flat_map(|p| &p.tracks).collect();
+        assert!(moods.iter().any(|t| songs(&first).contains(*t)));
+
+        assert_eq!(daily(&build(&taste, 20_000, NOW, 12, &HashSet::new()))[1].tracks, daily(&first)[1].tracks);
+        let shown = songs(&first).into_iter().cloned().collect();
+        let next = build(&taste, 20_001, NOW + DAY, 12, &shown);
+        let again = songs(&next).intersection(&songs(&first)).count();
+        assert!(again * 2 < songs(&next).len(), "{again} of {} came back", songs(&next).len());
+    }
+
+    #[test]
+    fn a_discover_too_short_to_show_keeps_no_song() {
+        // four songs never played and one not heard for ten days; everything else was played three times lately
+        let unplayed = [387, 391, 395, 399];
+        let mut plays = vec![play(383, 10.0, 200.0)];
+        for i in (0..400).filter(|i| *i != 383 && !unplayed.contains(i)) {
+            plays.extend((0..3).map(|_| play(i, 2.0, 200.0)));
+        }
+        let lists = build(&Taste::new(library(), plays, NOW), 20_000, NOW, 12, &HashSet::new());
+        assert!(lists.iter().all(|p| p.name != "Discover"));
+        let new = daily(&lists).into_iter().find(|p| p.name == "Daily New").expect("Daily New");
+        assert!(unplayed.iter().all(|i| new.tracks.contains(&format!("t{i}"))));
+    }
+
+    #[test]
+    fn a_skipped_song_comes_back_after_five_days() {
+        let taste = Taste::new(library(), vec![play(1, 4.0, 5.0), play(2, 6.0, 5.0)], NOW);
+        let track = |i: usize| &taste.tracks[i];
+        assert!(taste.sits_out(track(1)));
+        assert!(!taste.sits_out(track(2)));
+        assert!(taste.disliked(track(2)), "every other list still leaves it out");
+        assert!(taste.affinity("t2") < 0.0, "back, but still scoring lower");
+        let rated = Track { rating: Some(1.0), ..track(2).clone() };
+        assert!(taste.sits_out(&rated));
+    }
 }
