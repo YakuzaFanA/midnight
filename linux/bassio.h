@@ -23,7 +23,9 @@ int NativeRate(const std::string& path);
 std::vector<int> DirectRates(int native);     // rates to ask the hardware for, best first: the song's own leads
 bool InitDirect(int device, int rate);
 bool Busy();                                 // the last open failed only because the device was not free
-bool InitShared(int device);
+bool InitShared(int device, int waitMs = 0);  // waitMs: for a card just handed back to the sound server
+// True when the open shared output does not reach this device the way it should, so it has to be reopened.
+bool Reroute(int device);
 void Free();
 bool Fft(const float* stereo, int frames, float* bins);
 

@@ -1,8 +1,10 @@
 #include "bassio.h"
 
 #include <dirent.h>
+#include <unistd.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -98,6 +100,62 @@ int NativeRate(const std::string& path)
 }
 
 // The same order as PickExclusiveRate on Windows: a multiple of the song's family above it, then below, then 48 kHz.
+// The sound server's output for a card, or empty when there is no sound server or it has no output for it.
+static std::string SinkFor(int device)
+{
+    BASS_DEVICEINFO info;
+    int card = 0, pcm = 0;
+    if (!Hardware(device) || !BASS_GetDeviceInfo(device, &info) || sscanf(info.driver, "hw:%d,%d", &card, &pcm) < 1)
+        return {};
+    std::string found, name;
+    bool ours = false;
+    if (FILE* list = popen("LC_ALL=C pactl list sinks 2>/dev/null", "r")) {
+        char line[512], value[400];
+        while (fgets(line, sizeof line, list)) {
+            int number = -1;
+            if (sscanf(line, " Name: %399s", value) == 1) {
+                name = value;
+                ours = false;
+            } else if (sscanf(line, " alsa.card = \"%d\"", &number) == 1) {
+                ours = number == card;
+            } else if (ours && found.empty() && sscanf(line, " alsa.device = \"%d\"", &number) == 1 && number == pcm) {
+                found = name;
+            }
+        }
+        pclose(list);
+    }
+    return found;
+}
+
+// A chosen device is played through the sound server when it can be, as Windows shared mode does: the desktop's
+// volume then works on it and other programs keep their sound. The server reads the target from the environment.
+static int routed = -1;  // the device reached that way, else -1
+
+bool Reroute(int device)
+{
+    return (SinkFor(device).empty() ? -1 : device) != routed;
+}
+
+static bool Route(int device, int waitMs)
+{
+    std::string sink = SinkFor(device);
+    for (int waited = 0; sink.empty() && Hardware(device) && waited < waitMs; waited += 100) {
+        usleep(100 * 1000);
+        sink = SinkFor(device);
+    }
+    if (routed != -1) {
+        unsetenv("PIPEWIRE_NODE");
+        unsetenv("PULSE_SINK");
+        routed = -1;
+    }
+    if (sink.empty())
+        return false;
+    setenv("PIPEWIRE_NODE", sink.c_str(), 1);
+    setenv("PULSE_SINK", sink.c_str(), 1);
+    routed = device;
+    return true;
+}
+
 std::vector<int> DirectRates(int native)
 {
     if (native <= 0)
@@ -132,11 +190,13 @@ bool InitDirect(int device, int rate)
 
 bool Busy() { return BASS_ErrorGetCode() == BASS_ERROR_BUSY; }
 
-bool InitShared(int device)
+bool InitShared(int device, int waitMs)
 {
     const std::lock_guard lock(lifetime);
     DeviceBuffer();
     direct = false;
+    if (Route(device, waitMs))
+        device = -1;
     if (Hardware(device)) {
         if (BASS_Init(device, 44100, BASS_DEVICE_DMIX, nullptr, nullptr) || BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
             return true;

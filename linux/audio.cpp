@@ -127,6 +127,7 @@ struct Backend {
     int resampledCard = -1, deviceIndexDirect = -1;
     QString reservation;  // the sound card name we hold on the session bus, else empty
     KeepCard keepCard;
+    bool returned = false;  // a card was just handed back: the sound server needs a moment to list it again
     bassio::Stream stream = 0;
     qint64 previousLength = 0, written = 0, origin = 0, overlap = 0, fade = 0;
     std::optional<qint64> boundary;
@@ -217,6 +218,8 @@ struct Backend {
     bool Init()
     {
         const int wanted = bassio::FindDevice(device.toStdString());
+        if (ready && bassio::Reroute(wanted))
+            Release();
         if (ready && wanted == deviceIndex)
             return true;
         if (ready) {
@@ -224,7 +227,8 @@ struct Backend {
                 deviceIndex = wanted;
             return true;
         }
-        ready = bassio::InitShared(wanted);
+        ready = bassio::InitShared(wanted, returned ? 1500 : 0);
+        returned = false;
         deviceIndex = ready ? wanted : -2;
         return ready;
     }
@@ -270,6 +274,7 @@ struct Backend {
     {
         if (auto* names = QDBusConnection::sessionBus().interface(); names && !reservation.isEmpty()) {
             names->unregisterService(reservation);
+            returned = true;
             QDBusConnection::sessionBus().unregisterObject("/" + QString(reservation).replace('.', '/'));
         }
         reservation.clear();
@@ -1280,7 +1285,7 @@ bool Audio::SetDevice(const std::wstring& name)
         return true;
     const bool was = ExclusiveAvailable();
     d.device = name;
-    if (d.exclusive && d.active && (was || ExclusiveAvailable()))
+    if (d.active && (was || ExclusiveAvailable()))  // a sound card is opened afresh, not moved to
         d.Restart();
     else
         d.Send(Command::Device, QString::fromStdWString(name));

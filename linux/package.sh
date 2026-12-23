@@ -235,7 +235,7 @@ shlibs_out=$(cd "$shlib_dir" && dpkg-shlibdeps -O --ignore-missing-info -l"$stag
 shlibs_depends=${shlibs_out#shlibs:Depends=}
 test -n "$shlibs_depends"
 
-runtime_depends="gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio, gstreamer1.0-alsa, gstreamer1.0-libav, python3, ffmpeg"
+runtime_depends="gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio, gstreamer1.0-alsa, gstreamer1.0-libav, python3, ffmpeg, pulseaudio-utils"
 installed_size=$(du -sk --exclude="$stage/DEBIAN" "$stage" | awk '{print $1}')
 
 cat > "$stage/DEBIAN/control" <<EOF

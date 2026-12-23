@@ -102,6 +102,23 @@ int main(int argc, char** argv)
     bands[5] = -15;
     audio.SetEqualizer(true, bands);
     audio.SetCrossfade(1);
+    if (mode == "server") {  // exclusive off: a chosen card is played through the sound server, so its volume works
+        const auto opens = [] {
+            QFile log(qEnvironmentVariable("MIDNIGHT_DIR") + "/inits-server");
+            return log.open(QIODevice::ReadOnly) ? log.readAll().trimmed().split('\n') : QList<QByteArray>{};
+        };
+        CHECK(audio.Play(tone));
+        CHECK(WaitFor([&] { return audio.Position() > 0.4; }));
+        CHECK(!opens().isEmpty() && opens().last() == "-1 fake_sink" && !opens().contains("2 -"));
+        CHECK(audio.SetDevice(L""));  // back to the system's own choice
+        CHECK(WaitFor([&] { return opens().last() == "-1 -"; }));
+        CHECK(audio.SetDevice(L"Test DAC"));
+        CHECK(WaitFor([&] { return opens().last() == "-1 fake_sink"; }));
+        const double at = audio.Position();
+        CHECK(WaitFor([&] { return audio.Position() > at + 0.2; }));
+        std::printf("PASS %s\n", mode.constData());
+        return 0;
+    }
     audio.SetExclusive(true);
     if (mode == "held" || mode == "kept") {
         Holder holder;
