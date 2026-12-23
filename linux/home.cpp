@@ -454,6 +454,25 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     return ok;
 }
 
+// The queue looks every queued song up in the library, so a long list makes hundreds of thousands of comparisons.
+static bool CheckPathCompare()
+{
+    bool ok = Check(!EqualsPathIgnoreCase(L"/music/A/Song.flac", L"/Music/a/song.FLAC"), "other case is another file on Linux", 1);
+    ok &= Check(EqualsPathIgnoreCase(L"/music/a/song.flac", L"/music//b/../a/song.flac"), "same path, written longer", 1);
+    ok &= Check(!EqualsPathIgnoreCase(L"/music/a/song.flac", L"/music/b/song.flac"), "same name, other folder", 1);
+    std::vector<std::wstring> paths;
+    for (int i = 0; i < 1000; ++i)
+        paths.push_back(L"/media/someone/drive/Music/Artist/Album/" + std::to_wstring(i) + L" - Song.flac");
+    QElapsedTimer timer;
+    timer.start();
+    int same = 0;
+    for (int i = 0; i < 400; ++i)
+        for (const auto& path : paths)
+            same += EqualsPathIgnoreCase(paths[i], path);
+    const auto ms = timer.elapsed();
+    return Check(same == 400 && ms < 150, "400,000 path comparisons (ms)", double(ms)) && ok;
+}
+
 static bool CheckSpectrum()
 {
     std::array<float, 4096 * 2> samples;
@@ -665,7 +684,8 @@ int main(int argc, char** argv)
     View view;
     view.SetUserName(L"Bailey");
     if (mode == "--test-library" && args.size() == 2) {
-        const bool ok = CheckLibrary(view);
+        const bool paths = CheckPathCompare();
+        const bool ok = CheckLibrary(view) && paths;
         std::printf("%s sample library load\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;
     }
