@@ -1,3 +1,4 @@
+#include "discord_presence.h"
 #include "ui_text.h"
 #include "ui_view.h"
 #include "gdiplus.h"
@@ -455,6 +456,16 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
 }
 
 // The queue looks every queued song up in the library, so a long list makes hundreds of thousands of comparisons.
+// Discord heads the status with the activity's name.
+static bool CheckDiscordName()
+{
+    discord::Track track;
+    track.playing = true;
+    track.title = L"Song";
+    return Check(discord::ActivityJson(track, 0, 1).find("\"name\":\"Midnight on \xF0\x9F\x90\xA7\"") != std::string::npos,
+                 "Discord status names the penguin", 1);
+}
+
 static bool CheckPathCompare()
 {
     bool ok = Check(!EqualsPathIgnoreCase(L"/music/A/Song.flac", L"/Music/a/song.FLAC"), "other case is another file on Linux", 1);
@@ -684,7 +695,7 @@ int main(int argc, char** argv)
     View view;
     view.SetUserName(L"Bailey");
     if (mode == "--test-library" && args.size() == 2) {
-        const bool paths = CheckPathCompare();
+        const bool paths = CheckPathCompare() & CheckDiscordName();
         const bool ok = CheckLibrary(view) && paths;
         std::printf("%s sample library load\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;

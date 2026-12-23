@@ -9,6 +9,15 @@
  
  #include <cctype>
  #include <cmath>
+@@ -56,7 +59,7 @@
+     if (!track.playing || (track.path.empty() && track.title.empty()))
+         return head + "null}}";
+     std::wstring title = !track.title.empty() ? track.title : FileTitle(track.path);
+-    std::string activity = "{\"type\":2,\"details\":" + JsonString(Fit(title));
++    std::string activity = "{\"type\":2,\"name\":\"Midnight on \xF0\x9F\x90\xA7\",\"details\":" + JsonString(Fit(title));
+     if (!track.artist.empty())
+         activity += ",\"state\":" + JsonString(Fit(L"by " + track.artist));
+     if (track.duration > 0) {
 @@ -106,7 +109,6 @@
          quit_ = true;
      }
