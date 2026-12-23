@@ -6,3 +6,5 @@
 `midnight-512.png` is that icon in near-white (#EEE6FF) with a violet fill (#9D6BFF) and a violet glow behind it on
 deep purple (#140A24), 512x512, for the
 Discord application's art asset `midnight`.
+
+`midnight-linux-512.png` is the same picture with its hue turned to a soft pink, installed by the Linux package.

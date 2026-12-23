@@ -93,7 +93,7 @@ install -m 0644 \
     app/fonts/OFL.txt \
     "$stage/usr/share/midnight/fonts/"
 
-install -m 0644 assets/icon/midnight-512.png \
+install -m 0644 assets/icon/midnight-linux-512.png \
     "$stage/usr/share/icons/hicolor/512x512/apps/midnight.png"
 
 cat > "$stage/usr/share/applications/midnight.desktop" <<'EOF'

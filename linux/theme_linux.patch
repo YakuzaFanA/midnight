@@ -1,0 +1,16 @@
+--- a/plugin/ui_view.h
++++ b/plugin/ui_view.h
+@@ -88,9 +88,10 @@
+ CoverPair CoverFor(const std::wstring& name);
+ 
+ struct Theme {
+-    // "Late-night drive", see DESIGN.md: Ink, Night slate, Dusk, Bone, Mist, Ember, Soot, and Steel for the sound bars.
+-    Rgb bg{8, 13, 31}, surface{15, 23, 48}, surface2{24, 34, 74}, text{232, 228, 218}, subtext{154, 163, 181},
+-        accent{232, 118, 92}, accentText{26, 14, 11}, bars{111, 134, 166};
++    // Linux has its own default, a deep plum with a pink accent, so it can be told apart from Windows. The sound bars
++    // stay Steel. See DESIGN.md for the Windows palette.
++    Rgb bg{32, 2, 21}, surface{40, 11, 29}, surface2{50, 22, 39}, text{232, 228, 218}, subtext{162, 149, 149},
++        accent{232, 65, 136}, accentText{252, 232, 241}, bars{111, 134, 166};
+     int radius = 10;
+ };
+ 

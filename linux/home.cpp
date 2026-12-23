@@ -730,7 +730,7 @@ int main(int argc, char** argv)
                         !IsRectEmpty(&view.home_add_rect()) && !IsRectEmpty(&view.phone_sync_btn_rect()) == RustEngineAvailable() &&
                         view.home_show_all_rects().size() >= 2 &&
                         view.library_chip_rects().size() == 4;
-    const bool painted = frame.pixelColor(0, 0) == QColor(8, 13, 31) &&
+    const bool painted = frame.pixelColor(0, 0) == QColor(view.theme.bg.r, view.theme.bg.g, view.theme.bg.b) &&
                          frame.pixelColor(16, 120) != frame.pixelColor(0, 0);
     if (!layout || !painted || !frame.save(output, "PNG")) {
         qCritical("Home render failed its layout, pixel, or PNG check");
