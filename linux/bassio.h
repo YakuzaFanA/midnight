@@ -17,13 +17,18 @@ std::vector<Device> Devices();
 int FindDevice(const std::string& name);      // BASS device number; -1 is the system default
 void LoadPlugins(const std::string& pluginDir);
 bool Hardware(int device);
+float DitherStep(int device);                 // one step of the open hardware's 16 or 24-bit format, else 0
+int Card(int device);                        // the ALSA card number of a hardware device, else -1
 int NativeRate(const std::string& path);
+std::vector<int> DirectRates(int native);     // rates to ask the hardware for, best first: the song's own leads
 bool InitDirect(int device, int rate);
+bool Busy();                                 // the last open failed only because the device was not free
 bool InitShared(int device);
 void Free();
 bool Fft(const float* stereo, int frames, float* bins);
 
-Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags = nullptr);
+Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags = nullptr,
+               bool* resampled = nullptr);
 bool Tagged(const std::string& path);
 struct Source {
     virtual int Render(float* samples, int frames, bool& end) = 0;

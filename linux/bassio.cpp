@@ -1,8 +1,11 @@
 #include "bassio.h"
 
 #include <dirent.h>
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 #include "bass.h"
 #include "bassmix.h"
@@ -11,6 +14,7 @@ namespace bassio {
 
 // The loudness scan reads tags on its own thread, while exclusive mode frees and reopens the device.
 static std::mutex lifetime;
+static bool direct;  // the open device is the hardware itself
 
 static bool Hardware(const BASS_DEVICEINFO& info)
 {
@@ -21,6 +25,33 @@ bool Hardware(int device)
 {
     BASS_DEVICEINFO info;
     return device > 0 && BASS_GetDeviceInfo(device, &info) && Hardware(info);
+}
+
+int Card(int device)
+{
+    BASS_DEVICEINFO info;
+    int card = -1;
+    return device > 0 && BASS_GetDeviceInfo(device, &info) && info.driver && sscanf(info.driver, "hw:%d", &card) == 1 ? card : -1;
+}
+
+float DitherStep(int device)
+{
+    BASS_DEVICEINFO info;
+    int card = 0, pcm = 0;
+    if (!BASS_GetDeviceInfo(device, &info) || !info.driver || sscanf(info.driver, "hw:%d,%d", &card, &pcm) < 1)
+        return 0;
+    float step = 0;
+    char path[64], line[64];
+    snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/hw_params", card, pcm);
+    if (FILE* params = fopen(path, "r")) {
+        while (fgets(line, sizeof line, params))
+            if (!strncmp(line, "format: S16", 11))
+                step = 1.f / 32768;
+            else if (!strncmp(line, "format: S24", 11))
+                step = 1.f / 8388608;
+        fclose(params);
+    }
+    return step;
 }
 
 std::vector<Device> Devices()
@@ -66,6 +97,25 @@ int NativeRate(const std::string& path)
     return rate;
 }
 
+// The same order as PickExclusiveRate on Windows: a multiple of the song's family above it, then below, then 48 kHz.
+std::vector<int> DirectRates(int native)
+{
+    if (native <= 0)
+        return {};
+    const int family = native % 44100 == 0 ? 44100 : native % 48000 == 0 ? 48000 : 0;
+    const auto score = [=](int rate) {
+        const bool above = rate > native;
+        const bool sameFamily = family && rate % family == 0;
+        const int priority = rate == native ? -1 : sameFamily ? (above ? 0 : 1) : rate == 48000 ? 2 : above ? 3 : 4;
+        return std::make_pair(priority, above ? rate - native : native - rate);
+    };
+    std::vector<int> rates{44100, 48000, 88200, 96000, 176400, 192000, 352800};
+    if (std::find(rates.begin(), rates.end(), native) == rates.end())
+        rates.push_back(native);
+    std::sort(rates.begin(), rates.end(), [&](int a, int b) { return score(a) < score(b); });
+    return rates;
+}
+
 bool InitDirect(int device, int rate)
 {
     const std::lock_guard lock(lifetime);
@@ -75,15 +125,18 @@ bool InitDirect(int device, int rate)
     // Linux BASS may silently retry through dmix or negotiate a different rate.
     BASS_INFO info;
     if (BASS_GetInfo(&info) && !(info.initflags & BASS_DEVICE_DMIX) && info.freq == DWORD(rate) && info.speakers == 2)
-        return true;
+        return direct = true;
     BASS_Free();
     return false;
 }
+
+bool Busy() { return BASS_ErrorGetCode() == BASS_ERROR_BUSY; }
 
 bool InitShared(int device)
 {
     const std::lock_guard lock(lifetime);
     DeviceBuffer();
+    direct = false;
     if (Hardware(device)) {
         if (BASS_Init(device, 44100, BASS_DEVICE_DMIX, nullptr, nullptr) || BASS_ErrorGetCode() == BASS_ERROR_ALREADY)
             return true;
@@ -115,6 +168,7 @@ void LoadPlugins(const std::string& pluginDir)
 void Free()
 {
     const std::lock_guard lock(lifetime);
+    direct = false;
     BASS_Free();
 }
 
@@ -153,7 +207,7 @@ bool Tagged(const std::string& path)
     return tagged;
 }
 
-Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags)
+Stream Decoder(const std::string& path, int rate, double start, double& duration, loudness::Tags* tags, bool* resampled)
 {
     const auto source = BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0,
         BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN | BASS_STREAM_DECODE | BASS_ASYNCFILE);
@@ -166,6 +220,13 @@ Stream Decoder(const std::string& path, int rate, double start, double& duration
     if (start > 0 && !BASS_ChannelSetPosition(source, BASS_ChannelSeconds2Bytes(source, start), BASS_POS_BYTE)) {
         Close(source);
         return 0;
+    }
+    // Exclusive on hardware without the song's rate: resample with the longer filter, as Windows does.
+    BASS_CHANNELINFO info;
+    if (direct && BASS_ChannelGetInfo(source, &info) && info.freq != DWORD(rate)) {
+        BASS_ChannelSetAttribute(source, BASS_ATTRIB_SRC, 4);
+        if (resampled)
+            *resampled = true;
     }
     const auto mixer = BASS_Mixer_StreamCreate(rate, 2, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT | BASS_MIXER_END);
     // Decoders must survive freeing the old device after an output move.

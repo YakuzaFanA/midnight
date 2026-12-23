@@ -25,4 +25,4 @@ Needs desktop verification:
 - Spectrum levels from the three BASS windows on rendered samples.
 
 Not implemented:
-- Nothing from the list so far. Exclusive output (direct ALSA) is written but not yet tried on real hardware; `bash linux/test-exclusive.sh` checks it with a faked sound card.
+- Nothing from the list so far. Exclusive output (direct ALSA) has been tried on one USB adapter; `bash linux/test-exclusive.sh` checks it with a faked sound card.

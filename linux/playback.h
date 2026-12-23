@@ -40,6 +40,7 @@ public:
     struct Gain {
         std::atomic<double> target{0.5};
         double heard = 0;
+        bool resampled = false;  // to the rate of an exclusive device
         float Step(bool normalize)
         {
             const double aim = normalize ? target.load(std::memory_order_relaxed) : 1.;
@@ -68,6 +69,9 @@ private:
     uint32_t random = 1;
     std::vector<float> voice;
     size_t spoken = 0;
+    // Exclusive mode applies the volume here, not in BASS, so dither is added after it, at the device's own depth.
+    bool exclusive = false;
+    float deviceStep = 0, volume = 1, heardVolume = 1;
 
     float Noise()
     {
@@ -108,6 +112,20 @@ public:
         ahead = hz * 3 / 2;
         samples.assign(2 * capacity, 0.f);
         outgoing.assign(2 * capacity, 0.f);
+    }
+
+    void Exclusive(bool on, float step, float level)
+    {
+        std::lock_guard lock(mutex);
+        exclusive = on;
+        deviceStep = step;
+        volume = heardVolume = level;
+    }
+
+    void Volume(float level)
+    {
+        std::lock_guard lock(mutex);
+        volume = level;
     }
 
     void Reset()
@@ -186,6 +204,10 @@ public:
             const auto& section = sections.front();
             const float gain = section.song->Step(settings.normalize);
             const float old = section.tail ? section.tail->Step(settings.normalize) : 0;
+            if (exclusive) {
+                const float slide = 1000.f / (frequency * 150);  // the Windows volume slide
+                heardVolume += std::clamp(volume - heardVolume, -slide, slide);
+            }
             const bool speaking = spoken < voice.size();
             const bool process = settings.equalizer || gliding || std::abs(headroom - 1) > 1e-7;
             for (int ch = 0; ch < 2; ++ch) {
@@ -200,6 +222,8 @@ public:
                             x = band.Run(x, ch);
                     pair[ch] = float(x);
                 }
+                if (exclusive)  // here, not later: as on Windows, the volume turns the music down and not the DJ
+                    pair[ch] *= heardVolume;
                 if (speaking)
                     pair[ch] += voice[spoken++];
             }
@@ -208,11 +232,15 @@ public:
                 limit = std::min(1., limit + (1 - limit) * 0.0005 + 1e-6);
             if (peak * limit > 1)
                 limit = 1 / peak;
+            // As on Windows, exclusive mode dithers only sound it changed. The shared BASS stream carries 24
+            // significant bits in a float.
+            const float step = !exclusive ? 1.f / 8388608 : deviceStep;
+            const bool changed = !exclusive ? process || speaking || settings.normalize || limit < 1 :
+                speaking || heardVolume != 1 || section.song->resampled;
             for (int ch = 0; ch < 2; ++ch) {
                 float value = float(pair[ch] * limit);
-                // The shared BASS stream carries 24 significant bits in a float.
-                if (settings.dither && (process || speaking || settings.normalize || limit < 1))
-                    value += (Noise() + Noise()) / 8388608.f;
+                if (settings.dither && changed)
+                    value += (Noise() + Noise()) * step;
                 pair[ch] = std::clamp(value, -1.f, 1.f);
             }
         }

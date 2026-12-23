@@ -6,7 +6,7 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 
 ## What it does
 
-- Plays your own files (FLAC, MP3 and more) through BASS. On Windows, exclusive mode (bit-perfect WASAPI) is in Settings and off by default.
+- Plays your own files (FLAC, MP3 and more) through BASS. On Windows, exclusive mode (bit-perfect WASAPI) is in Settings and off by default. The Linux source has an exclusive mode too (ALSA), not yet in the Linux download.
 - Daily Mixes, mood mixes, On Repeat, Discover and Smart Shuffle, made from what you play, skip and like.
 - Full-screen synced lyrics, from tags, `.lrc` files or LRCLIB.
 - A visualizer page that moves with the music.
@@ -17,7 +17,7 @@ A music player inspired by the Spotify desktop player. It only plays songs you a
 - Discord Rich Presence, which shows what you're playing (a setting turns it off).
 - A small always-on-top mini-player.
 - A DJ that introduces songs from facts in your own history. It is not in the download yet; you can run it from source with a local voice setup.
-- Phone sync with the Android app over your home network (Windows; in the Linux source too, not tried with a phone yet).
+- Phone sync with the Android app over your home network (Windows and Linux).
 
 ![Full-screen lyrics](docs/img/lyrics.png)
 
@@ -42,7 +42,7 @@ Midnight 1.0.3 is on the [releases page](../../releases/latest).
 sudo apt install ./Midnight-1.0.3-linux-amd64.deb
 ```
 
-It needs a 64-bit system with glibc 2.39 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). The 1.0.3 `.deb` was rebuilt on December 22: it fixes the crackling, uses the Rust engine and adds start on login and media keys. It adds phone sync too, which I haven't tried with a phone. I tested this Linux code on real hardware with a Linux Mint live boot. If you installed 1.0.3 before that, add `--reinstall` to the command above. Linux has no exclusive output.
+It needs a 64-bit system with glibc 2.39 or newer (Ubuntu 24.04 or newer, Linux Mint 22 or Debian 13). The 1.0.3 `.deb` was rebuilt on December 22: it fixes the crackling, uses the Rust engine and adds start on login and media keys. It adds phone sync too, which has since worked with my phone in a build from the current source. I tested this Linux code on real hardware with a Linux Mint live boot. If you installed 1.0.3 before that, add `--reinstall` to the command above. Exclusive output is in the source but not in that download yet.
 
 ## Privacy
 

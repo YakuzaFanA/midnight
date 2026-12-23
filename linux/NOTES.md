@@ -36,6 +36,7 @@ The default amd64 package is `linux/dist/midnight_1.0.3_amd64.deb`. Packaging im
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio`
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --fixture linux/out/Home.png`
   - `QT_QPA_PLATFORM=offscreen linux/out/midnight --test-audio /path/to/clip.flac` also checks the supplied clip through end of playback.
+  - `bash linux/test-exclusive.sh` checks exclusive output with a faked sound card on a private D-Bus (needs `dbus-run-session` and `ffmpeg`; run `linux/build.sh` first).
   - `bash linux/test-audio-stall.sh` checks a refused connection and a blocked PulseAudio call without a sound card.
 
 `--test-audio` checks rendered samples for crossfades, edits to the queue, gapless playback, EQ, manual and automatic preamp, limiting, dither, ReplayGain and DJ voice. `--test-library` checks the artist card before and after a local `artists.tsv` appears. No online lookup is needed.

@@ -2,8 +2,13 @@
 #include "playback.h"
 #include "levels.h"
 
+#include <QElapsedTimer>
 #include <QAudioBuffer>
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusVirtualObject>
 #include <QDataStream>
 #include <QFile>
 #include <QFileInfo>
@@ -12,10 +17,12 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <QTimer>
+#include <QThread>
 #include <QtEndian>
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <tuple>
@@ -43,6 +50,16 @@ QByteArray Packet(const Args&... args)
     (stream << ... << args);
     return data;
 }
+
+// While a card is ours, says no to anyone asking for it back. The sound server asks straight away, and left without
+// an answer it gives the card up for good.
+struct KeepCard : QDBusVirtualObject {
+    QString introspect(const QString&) const override { return {}; }
+    bool handleMessage(const QDBusMessage& call, const QDBusConnection& bus) override
+    {
+        return call.member() == "RequestRelease" && bus.send(call.createReply(false));
+    }
+};
 
 // BASS plays the song in this child process, so a stalled sound server can freeze it without freezing Midnight.
 struct Backend {
@@ -82,12 +99,14 @@ struct Backend {
                 return;
             double duration = 0;
             loudness::Tags tags;
-            decoder = bassio::Decoder(file.toStdString(), rate, double(frame) / rate, duration, &tags);
+            bool resampled = false;
+            decoder = bassio::Decoder(file.toStdString(), rate, double(frame) / rate, duration, &tags, &resampled);
             if (!decoder)
                 return;
             this->file = file;
             length = std::llround(duration * rate);
             gain = std::make_shared<Playback::Gain>();
+            gain->resampled = resampled;
             known = tags.Any();
             if (known)
                 gain->target = Levels::Gain(tags.Gain() + 0.75, tags.Peak());
@@ -104,13 +123,17 @@ struct Backend {
 
     Track current, next, tail;
     QString following;
+    std::map<int, int> resampledTo;  // song rate to the rate this card took instead
+    int resampledCard = -1, deviceIndexDirect = -1;
+    QString reservation;  // the sound card name we hold on the session bus, else empty
+    KeepCard keepCard;
     bassio::Stream stream = 0;
     qint64 previousLength = 0, written = 0, origin = 0, overlap = 0, fade = 0;
     std::optional<qint64> boundary;
     bool draining = false;
     int generation = 0, deviceIndex = -2, rate = kRate;
     int asked = 0;  // the song's own rate when exclusive mode was tried for it, else 0
-    bool direct = false, changeRate = false;  // direct: the hardware plays the file's own rate, untouched
+    bool direct = false, changeRate = false;  // direct: the hardware to itself, no effects
     Effects effects;
     float volume = 1;
     bool active = false, paused = false, ready = false;
@@ -132,7 +155,7 @@ struct Backend {
     template<class... Args>
     void Send(Reply reply, const Args&... args)
     {
-        if ((reply == Reply::Samples || reply == Reply::Progress) && replies.size() > 65536)
+        if ((reply == Reply::Samples || reply == Reply::Progress) && replies.size() > qint64(65536) * rate / kRate)  // as long in time at any rate
             return;
         replies.append(Packet(Packet(reply, generation, args...)));
     }
@@ -211,17 +234,58 @@ struct Backend {
         FreeStreams();
         if (ready)
             bassio::Free();
+        GiveCardBack();
         ready = direct = false;
         rate = kRate;
         output.SetRate(kRate);
         deviceIndex = -2;
     }
 
-    // A song with another rate waits for the output to restart, so exclusive mode is tried afresh for it.
+    // The sound server holds every card it knows. This is the desktop's way of asking for one (as JACK does),
+    // so exclusive mode starts at once, as it does on Windows. True when the card was asked for and is ours.
+    bool TakeCard(int card)
+    {
+        auto bus = QDBusConnection::sessionBus();
+        if (card < 0 || !bus.isConnected())
+            return false;
+        const auto name = QStringLiteral("org.freedesktop.ReserveDevice1.Audio%1").arg(card);
+        auto* names = bus.interface();
+        if (names->isServiceRegistered(name)) {
+            auto ask = QDBusMessage::createMethodCall(name, QStringLiteral("/org/freedesktop/ReserveDevice1/Audio%1").arg(card),
+                                                      "org.freedesktop.ReserveDevice1", "RequestRelease");
+            ask << 0;  // above the sound server's own priority
+            const auto answer = bus.call(ask, QDBus::Block, 500);
+            if (answer.type() != QDBusMessage::ReplyMessage || !answer.arguments().value(0).toBool())
+                return false;
+        }
+        if (names->registerService(name, QDBusConnectionInterface::ReplaceExistingService).value() !=
+            QDBusConnectionInterface::ServiceRegistered)
+            return false;
+        reservation = name;
+        bus.registerVirtualObject("/" + QString(name).replace('.', '/'), &keepCard);
+        return true;
+    }
+
+    void GiveCardBack()
+    {
+        if (auto* names = QDBusConnection::sessionBus().interface(); names && !reservation.isEmpty()) {
+            names->unregisterService(reservation);
+            QDBusConnection::sessionBus().unregisterObject("/" + QString(reservation).replace('.', '/'));
+        }
+        reservation.clear();
+    }
+
+    // A song with another rate waits for the output to restart, so exclusive mode is tried afresh for it. One that
+    // would be resampled into the open rate joins without a gap, as on Windows.
     bool OtherRate() const
     {
         const int native = asked && !following.isEmpty() ? bassio::NativeRate(following.toStdString()) : 0;
-        return native && native != asked;
+        if (!native)
+            return false;
+        if (!direct)
+            return native != asked;
+        const auto known = resampledTo.find(native);
+        return native != rate && (known == resampledTo.end() || known->second != rate);
     }
 
     void OpenNext()
@@ -236,7 +300,7 @@ struct Backend {
     void ApplyEffects()
     {
         Effects plain;
-        plain.dither = false;
+        plain.dither = effects.dither;
         output.Configure(direct ? plain : effects);
     }
 
@@ -339,7 +403,8 @@ struct Backend {
         written = 0;
         draining = false;
         OpenNext();
-        bassio::SetVolume(stream, volume);
+        output.Exclusive(direct, direct ? bassio::DitherStep(deviceIndexDirect) : 0.f, volume);
+        bassio::SetVolume(stream, direct ? 1.f : volume);
         Pump();
         if (!paused && !bassio::Play(stream))
             return false;
@@ -374,17 +439,43 @@ struct Backend {
                 ready = bassio::InitShared(0);
             asked = ready ? bassio::NativeRate(path.toStdString()) : 0;
         }
-        if (hardware && !paused) {
+        if (hardware && !paused && asked > 0) {
             Release();
-            if (bassio::InitDirect(wanted, asked)) {
-                ready = direct = true;
-                rate = asked;
-                output.SetRate(rate);
-                if (OpenStream(ms))
-                    return;
-                Release();
+            const int card = bassio::Card(wanted);
+            if (card != resampledCard)
+                resampledTo.clear();
+            resampledCard = card;
+            // A card just handed over can take a moment to close. While it is busy, wait for the song's own rate
+            // instead of taking another one; the last attempt tries every rate whatever the error says.
+            bool opened = false;
+            for (int attempt = 0, attempts = TakeCard(card) ? 5 : 1; attempt < attempts && !opened; ++attempt) {
+                if (attempt)
+                    QThread::msleep(50);
+                for (const int offered : bassio::DirectRates(asked)) {
+                    if (!bassio::InitDirect(wanted, offered)) {
+                        if (bassio::Busy() && attempt + 1 < attempts)
+                            break;
+                        continue;
+                    }
+                    opened = true;
+                    ready = direct = true;
+                    deviceIndexDirect = wanted;
+                    rate = offered;
+                    output.SetRate(rate);
+                    if (offered != asked)
+                        resampledTo[asked] = offered;  // before OpenStream, which queues the next song
+                    else
+                        resampledTo.erase(asked);
+                    if (OpenStream(ms))
+                        return;
+                    // The card opened, so another rate would not help.
+                    resampledTo.erase(asked);
+                    Release();
+                    break;
+                }
             }
-            qWarning("Midnight: direct ALSA output unavailable at %d Hz, using shared playback.", asked);
+            GiveCardBack();
+            qWarning("Midnight: direct ALSA output unavailable for a %d Hz song, using shared playback.", asked);
         }
         // Paused in exclusive mode leaves the card alone: the no-sound device holds the song until Resume restarts.
         if (direct || (ready && (hardware && paused ? deviceIndex != 0 : deviceIndex == 0)))
@@ -540,7 +631,8 @@ struct Backend {
             StartOutput(startPosition, exclusive);
         } else if (command == Command::Volume) {
             in >> volume;
-            bassio::SetVolume(stream, volume);
+            output.Volume(volume);
+            bassio::SetVolume(stream, direct ? 1.f : volume);
         } else if (command == Command::Device) {
             in >> device;
             SelectDevice();
@@ -636,6 +728,7 @@ int RunAudioBackend()
     Backend backend;
     QByteArray pending;
     for (;;) {
+        QCoreApplication::processEvents();  // D-Bus calls to us arrive here; the card is only held while playing
         if (!backend.Flush())
             return 1;
         pollfd pipes[] = {{STDIN_FILENO, POLLIN, 0}, {STDOUT_FILENO, 0, 0}};
@@ -1125,11 +1218,12 @@ void Audio::SetPreamp(float db, bool automatic)
     impl_->effects.automatic = automatic;
     impl_->Configure();
 }
-void Audio::SetSpectrumDelay(int ms) { impl_->delay = std::clamp(ms, -100, 500); }
+void Audio::SetSpectrumDelay(int ms) { impl_->delay = std::clamp(ms, 0, 400); }
 int Audio::Waveform(float* stereo, int frames) const
 {
     const int got = impl_->Samples(stereo, frames, 0);
-    const float gain = impl_->silent ? 0.f : impl_->volume;
+    // In exclusive mode the samples already carry the volume.
+    const float gain = impl_->direct ? 1.f : impl_->silent ? 0.f : impl_->volume;
     for (int i = 0; i < got * 2; ++i)
         stereo[i] *= gain;
     return got;
@@ -1139,7 +1233,7 @@ std::array<float, Audio::kSpectrum> SpectrumLevels(const std::array<float, 4096 
 {
     std::array<float, Audio::kSpectrum> levels{};
     float fft[2048];
-    // All three windows end together in the rendered history, unlike the forward reads in app/audio.cpp.
+    // Each window is the last `size` frames given.
     constexpr int windows[][3] = {{4096, 0, 12}, {2048, 12, 20}, {1024, 20, 32}};
     for (const auto& [size, firstBand, end] : windows) {
         if (!bassio::Fft(stereo.data() + (4096 - size) * 2, size, fft))
@@ -1157,12 +1251,22 @@ std::array<float, Audio::kSpectrum> SpectrumLevels(const std::array<float, 4096 
     return levels;
 }
 
+// Timed as on Windows, where BASS's windows look forward from what is heard and are then held back by the delay:
+// a long one for the bass, and shorter ones for the mids and highs, each held back a little less.
 std::array<float, Audio::kSpectrum> Audio::Spectrum() const
 {
+    constexpr struct { int size, firstBand, end, aheadMs; } windows[] = {{4096, 0, 12, 0}, {2048, 12, 20, 45}, {1024, 20, 32, 66}};
+    std::array<float, kSpectrum> shown{};
     std::array<float, 4096 * 2> stereo;
-    if (!impl_->Samples(stereo.data(), 4096, impl_->delay))
-        return {};
-    return SpectrumLevels(stereo, impl_->rate);
+    for (const auto& window : windows) {
+        // The window ends at the end of the buffer, its own length after the moment being shown.
+        const int after = window.size * 1000 / impl_->rate;
+        if (!impl_->Samples(stereo.data(), 4096, std::max(0, impl_->delay - window.aheadMs) - after))
+            return {};
+        const auto levels = SpectrumLevels(stereo, impl_->rate);
+        std::copy(levels.begin() + window.firstBand, levels.begin() + window.end, shown.begin() + window.firstBand);
+    }
+    return shown;
 }
 
 std::vector<std::wstring> Audio::Devices() const { return impl_->names; }

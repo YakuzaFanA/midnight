@@ -23,7 +23,7 @@
                           View::Nav::ToggleLevelling, {Action::ChangeSound}, panelW);
          v.setting_dither_rect_ = SettingToggleRow(
 -            L"Dither", L"Exclusive mode on 16 or 24-bit, only when the sound was changed", v.settings_.dither, true,
-+            L"Dither", L"Add 24-bit dither to processed audio before shared output", v.settings_.dither, true,
++            L"Dither", L"Dither sound that was changed, in shared and exclusive output", v.settings_.dither, true,
              View::Nav::ToggleDither, {Action::ChangeSound}, panelW);
          SettingsSectionLabel(L"Equalizer");
          v.setting_equalizer_rect_ = SettingToggleRow(
