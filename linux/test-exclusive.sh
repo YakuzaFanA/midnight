@@ -5,6 +5,7 @@ out=linux/out
 MIDNIGHT_DIR=$(mktemp -d)
 export MIDNIGHT_DIR
 export MIDNIGHT_DATA="$MIDNIGHT_DIR"
+trap 'rm -rf -- "$MIDNIGHT_DIR"' EXIT
 # Only substitute device discovery and negotiation. BASS still decodes, mixes and plays on its no-sound device.
 c++ -std=c++20 -Ilinux/bass -x c++ -c -o "$out/test-output.o" - <<'CPP'
 #include "bass.h"
@@ -39,6 +40,7 @@ BOOL __wrap_BASS_Init(int index, DWORD rate, DWORD flags, void*, void*)
     }
     if (direct && (scenario("busy") || (scenario("one-rate-refused") && rate == 48000) ||
                    ((scenario("fixed-rate") || scenario("dither")) && rate != 48000) ||
+                   scenario("skips") || scenario("no-server") ||
                    (scenario("held") && access((std::string(getenv("MIDNIGHT_DIR")) + "/released").c_str(), F_OK)) ||
                    scenario("kept")))
         return FALSE;
@@ -92,8 +94,14 @@ c++ -std=c++20 -fPIC -DQT_NO_KEYWORDS -Ilinux -Iapp linux/test_exclusive.cpp "$o
 mkdir "$MIDNIGHT_DIR/bin"
 cat > "$MIDNIGHT_DIR/bin/pactl" <<'SH'
 #!/bin/sh
-[ "$OUTPUT_TEST" = server ] || exit 0
-printf 'Sink #1\n\tName: fake_sink\n\tProperties:\n\t\talsa.card = "0"\n\t\talsa.device = "0"\n'
+name=fake_sink
+[ -f "$MIDNIGHT_DIR/sink-name" ] && name=$(cat "$MIDNIGHT_DIR/sink-name")
+case "$OUTPUT_TEST" in
+no-server) exit 1 ;;
+server|renamed) printf 'Sink #1\n\tName: %s\n\tProperties:\n\t\talsa.card = "0"\n\t\talsa.device = "0"\n' "$name" ;;
+pulse) # PulseAudio lists the device before the card
+    printf 'Sink #1\n\tName: %s\n\tProperties:\n\t\talsa.device = "0"\n\t\talsa.card = "0"\n' "$name" ;;
+esac
 SH
 chmod +x "$MIDNIGHT_DIR/bin/pactl"
 export PATH="$MIDNIGHT_DIR/bin:$PATH"
@@ -101,7 +109,7 @@ ffmpeg -v error -f lavfi -i sine=frequency=1000:duration=3:sample_rate=48000 -ac
 ffmpeg -v error -f lavfi -i sine=frequency=500:duration=2:sample_rate=44100 -ac 2 "$MIDNIGHT_DIR/next.wav"
 ffmpeg -v error -f lavfi -i "aevalsrc='if(gte(t,1),0.5*sin(2*PI*440*t),0)':s=44100:d=3" -ac 2 "$MIDNIGHT_DIR/onset.wav"
 ffmpeg -v error -f lavfi -i "aevalsrc='0.5*sin(2*PI*700*t)':s=48000:d=2" -ac 2 "$MIDNIGHT_DIR/voice.wav"
-for mode in direct busy dmix wrong-rate mono start-fails one-rate-refused fixed-rate held kept dither visualizer late voice server; do
+for mode in direct busy dmix wrong-rate mono start-fails one-rate-refused fixed-rate held kept dither visualizer late voice server pulse renamed skips no-server; do
     # A private bus: the tests must never ask the real sound server for a card.
     OUTPUT_TEST=$mode dbus-run-session -- timeout 15 "$out/test-exclusive" "$MIDNIGHT_DIR/tone.wav" "$MIDNIGHT_DIR/next.wav" "$@"
 done

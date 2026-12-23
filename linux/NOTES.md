@@ -4,7 +4,7 @@ Native Linux build using Qt 6 (`Qt6Widgets`, `Qt6Multimedia`) and the BASS audio
 
 ## Build
 
-On Ubuntu 24.04 use `dpkg-dev` (for packaging), `build-essential`, `pkg-config`, `patch`, `qt6-base-dev`, `qt6-multimedia-dev`, `python3`, and `ffmpeg`, plus the Windows build SDK path in `AIMP_SDK_CPP`. BASS is not in the repo: download `bass24-linux.zip` and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com (free for non-commercial use) and copy `bass.h` and the x86_64 `.so` files into `linux/bass/`:
+On Ubuntu 24.04 use `dpkg-dev` (for packaging), `build-essential`, `pkg-config`, `patch`, `qt6-base-dev`, `qt6-multimedia-dev`, `python3`, `ffmpeg`, and `pulseaudio-utils` (`pactl` finds a chosen card in PipeWire or PulseAudio; without it the card is opened directly), plus the Windows build SDK path in `AIMP_SDK_CPP`. BASS is not in the repo: download `bass24-linux.zip` and the flac, opus, aac, wv, ape and alac add-ons from https://www.un4seen.com (free for non-commercial use) and copy `bass.h` and the x86_64 `.so` files into `linux/bass/`:
 
 ```bash
 AIMP_SDK_CPP=/path/to/sdk/Sources/Cpp bash linux/build.sh

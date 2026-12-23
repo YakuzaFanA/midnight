@@ -21,8 +21,11 @@ Working:
 - Library sync (`sync.py`) and tag probing (`ffprobe`), plus `--fixture`, `--test-click`, `--test-audio`, `--test-library`, `--test-host`, `--make-sample`.
 
 Needs desktop verification:
-- MPRIS media keys and song card, XDG start on login, and phone sync with the Rust engine.
+- MPRIS media keys and song card, and XDG start on login.
 - Spectrum levels from the three BASS windows on rendered samples.
 
 Not implemented:
-- Nothing from the list so far. Exclusive output (direct ALSA) has been tried on one USB adapter; `bash linux/test-exclusive.sh` checks it with a faked sound card.
+- Nothing from the list so far.
+
+Tried on real hardware:
+- Phone sync with a phone, and exclusive output (direct ALSA) has been tried on one USB adapter; `bash linux/test-exclusive.sh` checks it with a faked sound card.

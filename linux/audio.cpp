@@ -8,6 +8,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusVariant>
 #include <QDBusVirtualObject>
 #include <QDataStream>
 #include <QFile>
@@ -57,7 +58,13 @@ struct KeepCard : QDBusVirtualObject {
     QString introspect(const QString&) const override { return {}; }
     bool handleMessage(const QDBusMessage& call, const QDBusConnection& bus) override
     {
-        return call.member() == "RequestRelease" && bus.send(call.createReply(false));
+        if (call.member() == "RequestRelease")
+            return bus.send(call.createReply(false));
+        const auto property = call.arguments().value(1).toString();  // so others can say who has the card
+        if (call.member() != "Get" || (property != "ApplicationName" && property != "Priority"))
+            return false;
+        const QVariant value = property == "Priority" ? QVariant(0) : QVariant(QStringLiteral("Midnight"));
+        return bus.send(call.createReply(QVariant::fromValue(QDBusVariant(value))));
     }
 };
 
@@ -227,7 +234,7 @@ struct Backend {
                 deviceIndex = wanted;
             return true;
         }
-        ready = bassio::InitShared(wanted, returned ? 1500 : 0);
+        ready = bassio::InitShared(wanted, returned ? 1200 : 0);
         returned = false;
         deviceIndex = ready ? wanted : -2;
         return ready;
@@ -837,7 +844,7 @@ struct Audio::Impl {
         voiceAt = -1;
         unplayable = 0;
         paused = active;
-        qWarning("Midnight: audio output unavailable or stalled. Check PulseAudio and press Play to retry.");
+        qWarning("Midnight: audio output unavailable or stalled. Check your sound output and press Play to retry.");
         backend.kill();
     }
 

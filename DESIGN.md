@@ -108,6 +108,8 @@ Plain transitions only, all within `150–250 ms` (`200 ms` page fade/10px rise,
 
 List and search views show concise factual empty states using real counts and library status. No fake listeners, no invented play counts, no emoji.
 
+The Linux build has its own defaults, a soft pink version set in `linux/theme_linux.patch`.
+
 ## theme.json mapping
 
 `theme.json` keys map to this direction like so:

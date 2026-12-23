@@ -3,10 +3,12 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include "bass.h"
@@ -29,18 +31,24 @@ bool Hardware(int device)
     return device > 0 && BASS_GetDeviceInfo(device, &info) && Hardware(info);
 }
 
-int Card(int device)
+// The card and PCM numbers of a hardware device.
+static bool Address(int device, int* card, int* pcm)
 {
     BASS_DEVICEINFO info;
-    int card = -1;
-    return device > 0 && BASS_GetDeviceInfo(device, &info) && info.driver && sscanf(info.driver, "hw:%d", &card) == 1 ? card : -1;
+    *pcm = 0;
+    return device > 0 && BASS_GetDeviceInfo(device, &info) && info.driver && sscanf(info.driver, "hw:%d,%d", card, pcm) >= 1;
+}
+
+int Card(int device)
+{
+    int card = -1, pcm = 0;
+    return Address(device, &card, &pcm) ? card : -1;
 }
 
 float DitherStep(int device)
 {
-    BASS_DEVICEINFO info;
     int card = 0, pcm = 0;
-    if (!BASS_GetDeviceInfo(device, &info) || !info.driver || sscanf(info.driver, "hw:%d,%d", &card, &pcm) < 1)
+    if (!Address(device, &card, &pcm))
         return 0;
     float step = 0;
     char path[64], line[64];
@@ -99,63 +107,86 @@ int NativeRate(const std::string& path)
     return rate;
 }
 
-// The same order as PickExclusiveRate on Windows: a multiple of the song's family above it, then below, then 48 kHz.
-// The sound server's output for a card, or empty when there is no sound server or it has no output for it.
-static std::string SinkFor(int device)
+// The sound server's output for a card, or empty when it has none. `server` says whether there is one to ask at all.
+static std::string SinkFor(int device, bool* server = nullptr)
 {
-    BASS_DEVICEINFO info;
+    if (server)
+        *server = false;
     int card = 0, pcm = 0;
-    if (!Hardware(device) || !BASS_GetDeviceInfo(device, &info) || sscanf(info.driver, "hw:%d,%d", &card, &pcm) < 1)
+    if (!Hardware(device) || !Address(device, &card, &pcm))
         return {};
     std::string found, name;
-    bool ours = false;
-    if (FILE* list = popen("LC_ALL=C pactl list sinks 2>/dev/null", "r")) {
-        char line[512], value[400];
-        while (fgets(line, sizeof line, list)) {
-            int number = -1;
-            if (sscanf(line, " Name: %399s", value) == 1) {
-                name = value;
-                ours = false;
-            } else if (sscanf(line, " alsa.card = \"%d\"", &number) == 1) {
-                ours = number == card;
-            } else if (ours && found.empty() && sscanf(line, " alsa.device = \"%d\"", &number) == 1 && number == pcm) {
-                found = name;
-            }
+    int atCard = -1, atPcm = -1;
+    FILE* list = popen("LC_ALL=C timeout 1 pactl list sinks 2>/dev/null", "r");
+    if (!list)
+        return {};
+    char line[512], value[400];
+    while (fgets(line, sizeof line, list)) {
+        if (sscanf(line, " Name: %399s", value) == 1) {
+            name = value;
+            atCard = atPcm = -1;
+        } else if (sscanf(line, " alsa.card = \"%d\"", &atCard) != 1) {  // PipeWire lists the card first, PulseAudio the PCM
+            sscanf(line, " alsa.device = \"%d\"", &atPcm);
         }
-        pclose(list);
+        if (found.empty() && atCard == card && atPcm == pcm)
+            found = name;
     }
+    const bool answered = pclose(list) == 0;
+    if (server)
+        *server = answered;
     return found;
 }
 
 // A chosen device is played through the sound server when it can be, as Windows shared mode does: the desktop's
 // volume then works on it and other programs keep their sound. The server reads the target from the environment.
-static int routed = -1;  // the device reached that way, else -1
+static std::string routed;   // the sink reached that way, else empty
+static int sinkless = -1;    // a device whose sink did not come back: not waited for again until it is there
 
 bool Reroute(int device)
 {
-    return (SinkFor(device).empty() ? -1 : device) != routed;
+    return SinkFor(device) != routed;  // another device, or its sink was renamed by a change of profile
+}
+
+// Points the sound server's clients at a sink, or puts back what the user had set.
+static void Target(const std::string& sink)
+{
+    static const char* const names[] = {"PIPEWIRE_NODE", "PULSE_SINK"};
+    static const std::optional<std::string> before[] = {
+        getenv(names[0]) ? std::optional<std::string>(getenv(names[0])) : std::nullopt,
+        getenv(names[1]) ? std::optional<std::string>(getenv(names[1])) : std::nullopt};
+    for (int i = 0; i < 2; ++i) {
+        if (!sink.empty())
+            setenv(names[i], sink.c_str(), 1);
+        else if (before[i])
+            setenv(names[i], before[i]->c_str(), 1);
+        else
+            unsetenv(names[i]);
+    }
 }
 
 static bool Route(int device, int waitMs)
 {
-    std::string sink = SinkFor(device);
-    for (int waited = 0; sink.empty() && Hardware(device) && waited < waitMs; waited += 100) {
-        usleep(100 * 1000);
-        sink = SinkFor(device);
+    bool server = false;
+    std::string sink = SinkFor(device, &server);
+    if (sink.empty() && server && waitMs > 0 && device != sinkless) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+        while (sink.empty() && std::chrono::steady_clock::now() < end) {
+            usleep(100 * 1000);
+            sink = SinkFor(device);
+        }
+        if (sink.empty())
+            sinkless = device;
     }
-    if (routed != -1) {
-        unsetenv("PIPEWIRE_NODE");
-        unsetenv("PULSE_SINK");
-        routed = -1;
+    if (!sink.empty())
+        sinkless = -1;
+    if (sink != routed) {
+        Target(sink);
+        routed = sink;
     }
-    if (sink.empty())
-        return false;
-    setenv("PIPEWIRE_NODE", sink.c_str(), 1);
-    setenv("PULSE_SINK", sink.c_str(), 1);
-    routed = device;
-    return true;
+    return !sink.empty();
 }
 
+// The same order as PickExclusiveRate on Windows: a multiple of the song's family above it, then below, then 48 kHz.
 std::vector<int> DirectRates(int native)
 {
     if (native <= 0)

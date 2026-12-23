@@ -1,11 +1,21 @@
 --- a/plugin/ui_view.cpp
 +++ b/plugin/ui_view.cpp
-@@ -278,12 +278,12 @@
+@@ -338,12 +338,22 @@
  
  bool EqualsPathIgnoreCase(const std::wstring& a, const std::wstring& b)
  {
 -    return EqualsIgnoreCase(a, b);
-+    return a == b || (!a.empty() && !b.empty() && MusicPathKey(a) == MusicPathKey(b));
++    if (a == b)
++        return true;
++    if (a.empty() || b.empty())
++        return false;
++    // Building the keys is slow and long lists compare hundreds of thousands of pairs: two different file names settle it.
++    if (a.back() != L'.' && a.back() != L'/' && b.back() != L'.' && b.back() != L'/') {
++        for (size_t i = a.size(), j = b.size(); i && j && a[i - 1] != L'/' && b[j - 1] != L'/'; --i, --j)
++            if (a[i - 1] != b[j - 1])
++                return false;
++    }
++    return MusicPathKey(a) == MusicPathKey(b);
  }
  
  std::string ReadFileBytes(const std::wstring& path)
@@ -15,7 +25,7 @@
      if (!file)
          return {};
      std::stringstream buffer;
-@@ -479,32 +479,6 @@
+@@ -539,32 +549,6 @@
  bool View::animations_enabled = true;
  ULONGLONG (*View::clock)() = RealClock;
  
@@ -48,7 +58,7 @@
  void View::SetMiniPlayerOpen(bool open)
  {
      mini_player_open_ = open;
-@@ -516,23 +490,11 @@
+@@ -576,23 +560,11 @@
  {
      if (!dc || width <= 0 || height <= 0)
          return;
@@ -77,7 +87,7 @@
  }
  
  Action View::MiniPlayerHit(POINT point) const
-@@ -617,25 +579,7 @@
+@@ -677,25 +649,7 @@
      if (rpOpen && connect_open())
          LayoutConnectItems();
  
@@ -104,7 +114,7 @@
      g.SetSmoothingMode(SmoothingModeAntiAlias);
      g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
      g.Clear(Col(theme.bg));
-@@ -772,9 +716,8 @@
+@@ -832,9 +786,8 @@
      }
  
      p.NowPlayingBar();
@@ -115,7 +125,7 @@
  
      if (menu_.open) {
          LayoutMenu();
-@@ -784,10 +727,4 @@
+@@ -844,10 +797,4 @@
          LayoutSleepMenu();
          p.SleepMenu();
      }

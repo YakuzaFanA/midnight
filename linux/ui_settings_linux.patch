@@ -34,7 +34,8 @@
 -        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Unavailable (BASS WASAPI could not load)" :
 +        const wchar_t* exclusiveHint = !v.settings_.exclusiveAvailable ? L"Pick a hardware (ALSA) output first" :
              exclusiveFallback ? L"Using shared output for this song; the device won't take its format" :
-             L"Other apps are silent while this is on";
+-            L"Other apps are silent while this is on";
++            L"Other apps cannot use this device while this is on";
          v.setting_exclusive_rect_ = SettingToggleRow(
 -            L"Exclusive mode", exclusiveHint, v.settings_.exclusive, v.settings_.exclusiveAvailable,
 +            L"Exclusive mode", exclusiveHint, v.settings_.exclusive,

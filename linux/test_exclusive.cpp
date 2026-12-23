@@ -3,6 +3,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusVariant>
 #include <QDBusPendingCall>
 #include <QDBusVirtualObject>
 #include <QFile>
@@ -102,9 +103,38 @@ int main(int argc, char** argv)
     bands[5] = -15;
     audio.SetEqualizer(true, bands);
     audio.SetCrossfade(1);
-    if (mode == "server") {  // exclusive off: a chosen card is played through the sound server, so its volume works
+    if (mode == "skips" || mode == "no-server") {  // a card that will not open must not stall the player
+        audio.SetExclusive(true);
+        QElapsedTimer waited;
+        waited.start();
+        for (int i = 0; i < (mode == "skips" ? 4 : 1); ++i) {
+            CHECK(audio.Play(tone));
+            QCoreApplication::processEvents();
+        }
+        CHECK(WaitFor([&] { return audio.Position() > 0.1 || audio.Paused(); }) && !audio.Paused());
+        CHECK(mode == "skips" || waited.elapsed() < 1200);  // with no sound server there is nothing to wait for
+        std::printf("PASS %s\n", mode.constData());
+        return 0;
+    }
+    if (mode == "renamed") {  // the desktop switched the card's profile: its sink has another name now
+        const auto last = [] {
+            QFile log(qEnvironmentVariable("MIDNIGHT_DIR") + "/inits-renamed");
+            return log.open(QIODevice::ReadOnly) ? log.readAll().trimmed().split('\n').last() : QByteArray();
+        };
+        CHECK(audio.Play(tone));
+        CHECK(WaitFor([&] { return audio.Position() > 0.4; }) && last() == "-1 fake_sink");
+        QFile name(qEnvironmentVariable("MIDNIGHT_DIR") + "/sink-name");
+        CHECK(name.open(QIODevice::WriteOnly) && name.write("other_sink") > 0);
+        name.close();
+        CHECK(audio.Play(tone));
+        CHECK(WaitFor([&] { return last() == "-1 other_sink"; }));
+        name.remove();
+        std::printf("PASS %s\n", mode.constData());
+        return 0;
+    }
+    if (mode == "server" || mode == "pulse") {  // exclusive off: a chosen card is played through the sound server, so its volume works
         const auto opens = [] {
-            QFile log(qEnvironmentVariable("MIDNIGHT_DIR") + "/inits-server");
+            QFile log(qEnvironmentVariable("MIDNIGHT_DIR") + "/inits-" + qEnvironmentVariable("OUTPUT_TEST"));
             return log.open(QIODevice::ReadOnly) ? log.readAll().trimmed().split('\n') : QList<QByteArray>{};
         };
         CHECK(audio.Play(tone));
@@ -138,6 +168,12 @@ int main(int argc, char** argv)
             waited.start();
             CHECK(WaitFor([&] { return answer.isFinished(); }) && waited.elapsed() < 1000);
             CHECK(answer.reply().type() == QDBusMessage::ReplyMessage && !answer.reply().arguments().value(0).toBool());
+            auto who = QDBusMessage::createMethodCall(holder.name, "/org/freedesktop/ReserveDevice1/Audio0",
+                                                      "org.freedesktop.DBus.Properties", "Get");
+            who << "org.freedesktop.ReserveDevice1" << "ApplicationName";
+            auto name = QDBusConnection::sessionBus().asyncCall(who, 5000);
+            CHECK(WaitFor([&] { return name.isFinished(); }) && name.reply().type() == QDBusMessage::ReplyMessage &&
+                  name.reply().arguments().value(0).value<QDBusVariant>().variant().toString() == "Midnight");
             audio.Pause();
             CHECK(WaitFor([&] { return !audio.ExclusiveActive() && !holder.Taken(); }));
         }
