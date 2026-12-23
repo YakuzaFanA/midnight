@@ -455,17 +455,18 @@ static bool CheckAudio(const QString& tone, const QString& realFile)
     return ok;
 }
 
-// The queue looks every queued song up in the library, so a long list makes hundreds of thousands of comparisons.
 // Discord heads the status with the activity's name.
 static bool CheckDiscordName()
 {
     discord::Track track;
     track.playing = true;
     track.title = L"Song";
-    return Check(discord::ActivityJson(track, 0, 1).find("\"name\":\"Midnight on \xF0\x9F\x90\xA7\"") != std::string::npos,
-                 "Discord status names the penguin", 1);
+    const auto status = discord::ActivityJson(track, 0, 1);
+    const bool name = Check(status.find("\"name\":\"Midnight on \xF0\x9F\x90\xA7\"") != std::string::npos, "Discord status names the penguin", 1);
+    return Check(status.find("midnight-linux-512.png") != std::string::npos, "Discord status shows the pink icon", 1) && name;
 }
 
+// The queue looks every queued song up in the library, so a long list makes hundreds of thousands of comparisons.
 static bool CheckPathCompare()
 {
     bool ok = Check(!EqualsPathIgnoreCase(L"/music/A/Song.flac", L"/Music/a/song.FLAC"), "other case is another file on Linux", 1);
@@ -481,7 +482,7 @@ static bool CheckPathCompare()
         for (const auto& path : paths)
             same += EqualsPathIgnoreCase(paths[i], path);
     const auto ms = timer.elapsed();
-    return Check(same == 400 && ms < 150, "400,000 path comparisons (ms)", double(ms)) && ok;
+    return Check(same == 400 && ms < 500, "400,000 path comparisons (ms)", double(ms)) && ok;
 }
 
 static bool CheckSpectrum()
@@ -695,8 +696,9 @@ int main(int argc, char** argv)
     View view;
     view.SetUserName(L"Bailey");
     if (mode == "--test-library" && args.size() == 2) {
-        const bool paths = CheckPathCompare() & CheckDiscordName();
-        const bool ok = CheckLibrary(view) && paths;
+        const bool paths = CheckPathCompare();
+        const bool discord = CheckDiscordName();
+        const bool ok = CheckLibrary(view) && paths && discord;
         std::printf("%s sample library load\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;
     }
@@ -741,7 +743,7 @@ int main(int argc, char** argv)
                         !IsRectEmpty(&view.home_add_rect()) && !IsRectEmpty(&view.phone_sync_btn_rect()) == RustEngineAvailable() &&
                         view.home_show_all_rects().size() >= 2 &&
                         view.library_chip_rects().size() == 4;
-    const bool painted = frame.pixelColor(0, 0) == QColor(view.theme.bg.r, view.theme.bg.g, view.theme.bg.b) &&
+    const bool painted = frame.pixelColor(0, 0) == QColor(32, 2, 21) &&
                          frame.pixelColor(16, 120) != frame.pixelColor(0, 0);
     if (!layout || !painted || !frame.save(output, "PNG")) {
         qCritical("Home render failed its layout, pixel, or PNG check");

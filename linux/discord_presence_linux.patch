@@ -9,7 +9,17 @@
  
  #include <cctype>
  #include <cmath>
-@@ -56,7 +59,7 @@
+@@ -11,7 +14,8 @@
+ const char* kClientId = "1574104344155000902";
+ // Midnight's icon, uploaded to the application's Rich Presence art assets (Discord named it after the file, b_glow).
+ // A catbox.moe link showed as a question mark: Discord does not load catbox images.
+-const char* kIcon = "b_glow";
++// The Linux pink icon, from the public repository (pinned to a commit, so it stays).
++const char* kIcon = "https://raw.githubusercontent.com/YakuzaFanA/midnight/deface53f3716142597d8c239e321c1147e957e5/assets/icon/midnight-linux-512.png";
+ 
+ namespace {
+ 
+@@ -56,7 +60,7 @@
      if (!track.playing || (track.path.empty() && track.title.empty()))
          return head + "null}}";
      std::wstring title = !track.title.empty() ? track.title : FileTitle(track.path);
@@ -18,7 +28,7 @@
      if (!track.artist.empty())
          activity += ",\"state\":" + JsonString(Fit(L"by " + track.artist));
      if (track.duration > 0) {
-@@ -106,7 +109,6 @@
+@@ -106,7 +110,6 @@
          quit_ = true;
      }
      wake_.notify_all();
@@ -26,7 +36,7 @@
      worker_.join();
  }
  
-@@ -123,9 +125,15 @@
+@@ -123,9 +126,15 @@
  
  bool Presence::Connect()
  {
@@ -44,7 +54,7 @@
          if (pipe == INVALID_HANDLE_VALUE)
              continue;
          pipe_ = pipe;
-@@ -178,7 +186,7 @@
+@@ -178,7 +187,7 @@
  
  void Presence::Run()
  {
@@ -53,7 +63,7 @@
      std::unique_lock<std::mutex> lock(mutex_);
      while (true) {
          wake_.wait_for(lock, std::chrono::milliseconds(kRetryMs), [&] { return quit_ || dirty_; });
-@@ -200,10 +208,7 @@
+@@ -200,10 +209,7 @@
                  changed = NeedsUpdate(sent_, track, hasSent_);
              }
              if (pipe_ != INVALID_HANDLE_VALUE && changed) {
